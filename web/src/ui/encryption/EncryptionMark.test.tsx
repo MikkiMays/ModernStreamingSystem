@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { EncryptionState } from '../../core/meeting-encryption';
 import type { Meeting } from '../../core/meeting';
@@ -24,10 +24,10 @@ const asking = state({
 });
 const nokey = state({ view: { overall: 'no-key', tiles: tilesOf({ anna: 'no-key' }) } });
 
-const open = (value: EncryptionState | null) => {
+const open = (value: EncryptionState | null, mode = 1) => {
   const meeting = {
     encryption: new Store(value),
-    admission: { participantId: 'self' },
+    admission: { participantId: 'self', snapshot: { e2ee: mode } },
     snapshot: new Store({
       participants: [
         { id: 'self', name: 'Я' },
@@ -119,6 +119,17 @@ it('нажатие открывает панель, «Подробнее» на 
   const { meeting } = open(secured);
   act(() => deskOf(meeting.encryption).panel.set(true));
   expect(screen.getByRole('dialog', { name: 'Шифрование' })).toBeInTheDocument();
+});
+
+it.each([
+  [1, 'чат и файлы'],
+  [2, 'файлы'],
+])('встреча режима %i — в панели выключены «%s»', (mode, off) => {
+  open(secured, mode);
+  wait(1500);
+  fireEvent.click(screen.getByRole('button'));
+  const list = screen.getByRole('region', { name: 'В такой встрече пока выключены' });
+  expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent(new RegExp(`^${off}$`));
 });
 
 it('«Все участники» закрывает панель и открывает вкладку', () => {

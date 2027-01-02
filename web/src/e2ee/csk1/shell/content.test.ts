@@ -71,6 +71,23 @@ describe('ключи содержимого: своё знание', () => {
     expect(content.size).toBe(2);
   });
 
+  it('сказанное раньше первого ключа автора: помнится и тогда, когда все его отрезки уступили место; чужой карточке не засчитано', () => {
+    const content = new ContentKeys();
+    const precedes = (author: Member, g: number, hello = HELLO) => content.precedes(author, toHex(hello), g);
+    expect(precedes(BORIS, 1)).toBe(false);
+    content.learn(BORIS, cheap(5, 3));
+    for (const g of [9, 12]) content.learn(BORIS, cheap(g));
+    expect([1, 4, 5, 7, 12].map((g) => precedes(BORIS, g))).toEqual([true, true, false, false, false]);
+    for (let g = 100; g < 100 + SEGMENTS_MAX; g++) content.learn(BORIS, cheap(g));
+    expect(covers(content, BORIS, 5)).toBe(false);
+    expect([4, 5, 9].map((g) => precedes(BORIS, g))).toEqual([true, false, false]);
+    expect([precedes(ANNA, 1), precedes(BORIS, 4, helloOf(0x41))]).toEqual([false, false]);
+    content.learn(BORIS, cheap(8, 8, helloOf(0x41)));
+    expect([7, 8].map((g) => precedes(BORIS, g, helloOf(0x41)))).toEqual([true, false]);
+    content.wipe();
+    expect(precedes(BORIS, 1, helloOf(0x41))).toBe(false);
+  });
+
   it('хранит свою копию: поколение затёрто — ключ чата прежний', async () => {
     const content = new ContentKeys();
     const [first] = await segment(1, 1);

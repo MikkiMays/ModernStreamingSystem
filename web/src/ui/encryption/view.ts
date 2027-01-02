@@ -1,5 +1,5 @@
-import type { EncryptionState, EncryptionView } from '../../core/meeting-encryption';
-import { shownName } from '../../core/peer-names';
+import { verifies, type EncryptionState, type EncryptionView } from '../../core/meeting-encryption';
+import { shownName } from '../../core/participant-name';
 
 /**
  * Состояние сеанса ключей → что нарисовать. Здесь нет ни React, ни времени: «длится дольше полутора секунд» решает
@@ -90,8 +90,8 @@ export function amid(state: EncryptionState, away: ReadonlySet<string>): Encrypt
   return { ...state, view: { ...view, tiles, overall: excused ? 'ok' : view.overall } };
 }
 
-/** Есть ли у устройства чем проверить других: без секрета «не проверен» — свойство встречи, а не событие. */
-export const verifies = ({ hasLink, telegram }: EncryptionState) => hasLink && !telegram;
+/** Шифрует ли устройство уже своим ключом. Иначе сообщение ждёт первых ключей, а не смены прежних. */
+export const sends = (state: EncryptionState): boolean => !!running(state)?.send?.active;
 
 const over = ({ phase }: EncryptionState) => phase === 'failed' || phase === 'ended';
 
@@ -300,6 +300,13 @@ export const awaiting = (state: EncryptionState) => kindOf(state) === 'asking';
 
 /** Ключа моей отправки нет ни у кого: услышать меня некому, что бы ни уходило с устройства. */
 export const unheard = (state: EncryptionState) => !state.view?.rcp.length;
+
+/**
+ * Кого я ещё не впустил, а моё сообщение ждёт только этого: ключа моего нет ни у кого, и проверить вошедших ссылкой нечем.
+ * Имена — из карточек: без карточки не просятся.
+ */
+export const unadmitted = (state: EncryptionState): string[] =>
+  state.hasLink || !unheard(state) ? [] : askers(state, new Set()).map((id) => state.peer(id)?.name ?? '');
 
 /** Вошёл по коду, а во встрече никого: тех, кто придёт, впускать мне. */
 export function alone(state: EncryptionState): boolean {

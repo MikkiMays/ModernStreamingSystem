@@ -73,6 +73,16 @@ describe('кого и когда уведомлять', () => {
     expect(note.attention).toBeUndefined();
   });
 
+  it('сообщение зашифрованной встречи — имя и «Новое сообщение»: слов в уведомлении нет, и упоминанию взяться неоткуда', () => {
+    const sealed: NotifyEvent = { kind: 'message', name: 'Миша', text: null };
+    expect(decideNotification(t, sealed, away)).toMatchObject({ title: 'Миша', body: 'Новое сообщение' });
+    expect(decideNotification(t, sealed, here)).toBeNull();
+    // Знака в уведомлении не нарисовать: те же слова — строкой.
+    expect(decideNotification(t, { ...sealed, unverified: true }, away)).toMatchObject({
+      ...{ title: 'Миша', body: 'Новое сообщение · Без проверки: вошёл по коду' },
+    });
+  });
+
   it('сообщение в фокусе: чат закрыт — красный кружок на кнопке чата вместо toast; открыт — ничего', () => {
     expect(decideNotification(t, message('привет'), here)).toBeNull();
     expect(decideNotification(t, message('привет'), { ...here, chatOpen: true })).toBeNull();

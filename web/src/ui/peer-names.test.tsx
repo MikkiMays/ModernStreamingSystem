@@ -315,6 +315,7 @@ const RAW = {
     'ui/MeetingHeader.tsx',
     'ui/MeetingView.tsx',
     'ui/Services.tsx',
+    'ui/encryption/SealedChat.tsx',
     'ui/music/MusicMini.tsx',
     'ui/settings/ServerSection.tsx',
     'ui/useStageView.ts',

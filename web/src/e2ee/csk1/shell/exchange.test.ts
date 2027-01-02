@@ -458,17 +458,19 @@ describe('просящий: порядок и сроки', () => {
     for (const person of people) person.lies = () => {};
     const [message] = await talk(author, 1);
     const start = net.clock.now;
-    expect(await recall([message!], 8 * ANSWER_MS - 1)).toBeUndefined();
+    const answer: { missing?: Missing[] } = {};
+    void asker.exchange.recall([message!]).then((missing) => (answer.missing = missing));
+    await net.clock.advance(8 * ANSWER_MS - 1);
+    expect(answer.missing).toBeUndefined();
     await net.clock.advance(1);
-    expect(net.asks().map(({ at }) => at - start)).toEqual(
-      Array.from({ length: 8 }, (_, i) => i * ANSWER_MS),
-    );
-    await net.clock.advance(60_000);
-    expect(net.asks()).toHaveLength(8);
-    expect(new Set(net.asks().map(({ to }) => to)).size).toBe(8);
-    const nonces = net.asks().map(({ data }) => toHex(parseAsk(data, asker.me.room)!.nonce));
+    expect(answer.missing).toEqual([lostOf(message!)]);
+    // Первая просьба к каждому: повторы к промолчавшим идут рядом и очереди не держат.
+    const first = net.asks().filter((ask, i, all) => all.findIndex(({ to }) => to === ask.to) === i);
+    expect(first.map(({ at }) => at - start)).toEqual(Array.from({ length: 8 }, (_, i) => i * ANSWER_MS));
+    const nonces = first.map(({ data }) => toHex(parseAsk(data, asker.me.room)!.nonce));
     expect([0, 3, 6].map((at) => new Set(nonces.slice(at, at + 3)).size)).toEqual([1, 1, 1]);
     expect(new Set(nonces).size).toBe(3);
+    expect(await recall([message!], 1)).toBeUndefined();
   });
 
   it('ключ у двоих из двенадцати: найден всегда — и не дольше, чем спросить всех', async () => {
@@ -778,10 +780,12 @@ describe('автор: кого впускали', () => {
     expect(asker.reads(said)).toEqual([0]);
     const late = await say(author, all[0]!, 9);
     expect(await recall([late], 10_000)).toEqual([lostOf(late)]);
-    const asks = net.asks().length;
+    // Сам автор молчит, и его спрашивают ещё; отказавших — больше нет.
+    const refusals = () => net.asks().filter(({ to }) => to !== memberOf(author));
+    const asks = refusals().length;
     asker.exchange.signed(memberOf(author));
     await net.clock.advance(10_000);
-    expect(net.asks()).toHaveLength(asks);
+    expect(refusals()).toHaveLength(asks);
   });
 });
 
@@ -836,17 +840,19 @@ describe('ранний отказ — не последний', () => {
     expect(net.asks()).toHaveLength(6);
   });
 
-  it('спросили, пока отвечающий был не на связи: назвал — спросят ещё раз', async () => {
+  it('спросили, пока отвечающий был не на связи: назвал — спросят ещё раз, не дожидаясь срока', async () => {
     const { net, asker, people, recall, said, forget } = await early(1);
     forget();
     people[0]!.lies = () => {};
-    expect(await recall(said, 5000)).toEqual([lostOf(said[0]!, false)]);
+    expect(await recall(said, 2000)).toEqual([lostOf(said[0]!, false)]);
     people[0]!.lies = null;
-    await net.clock.advance(60_000);
     expect(net.asks()).toHaveLength(1);
     asker.exchange.signed(people[0]!.member);
     await net.clock.advance(2500);
     expect(asker.reads(said)).toEqual([0]);
+    expect(net.asks()).toHaveLength(2);
+    await net.clock.advance(300_000);
+    expect(net.asks()).toHaveLength(2);
   });
 
   it('автор внутри и молчит: спрошена одна попытка, а не все; ушёл — спросят снова', async () => {
@@ -878,6 +884,301 @@ describe('ранний отказ — не последний', () => {
     expect(await recall(said, 3000)).toEqual([]);
     expect(net.asks()).toHaveLength(2);
     expect(asker.metrics).toEqual([]);
+  });
+});
+
+describe('молчание — не отказ', () => {
+  /** Через сколько спросят промолчавшего: после каждого срока без ответа — вдвое позже. */
+  const PAUSES = [5000, 10_000, 20_000, 40_000, 80_000];
+  const silent = () => {};
+  /** Когда спрашивали каждый раз, считая от первого. */
+  const times = (net: Net) => net.asks().map(({ at }) => at - net.asks()[0]!.at);
+  /** Сроки просьб к тому, кто молчит всё время. */
+  const all = PAUSES.reduce((at, pause) => [...at, at.at(-1)! + ANSWER_MS + pause], [0]);
+
+  it('промолчавшего спрашивают о том же ещё пять раз, всё реже, — и больше не спрашивают', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    people[0]!.lies = silent;
+    const said = await talk(author, 3);
+    // Что сказано странице и когда, от повторов не зависит.
+    expect(await recall(said, ANSWER_MS)).toEqual(said.map((it) => lostOf(it)));
+    await net.clock.advance(3_600_000);
+    expect(times(net)).toEqual(all);
+    for (const { data } of net.asks()) expect(idsOf(asker, data)).toEqual(sortedIds(said));
+    expect(net.clock.pending).toEqual([]);
+  });
+
+  it.each([3000, 8000, 15_000, 120_000])(
+    'отозвался — прочитано, и просьбы кончились (молчал %i мс)',
+    async (ms) => {
+      const { net, asker, author, people, recall } = await gathering(1);
+      const said = await talk(author, 3);
+      people[0]!.opened(said).lies = silent;
+      net.clock.timer(net.clock.now + ms, () => void (people[0]!.lies = null));
+      await recall(said, ms);
+      expect(asker.reads(said)).toEqual([]);
+      asker.learned.length = 0;
+      await net.clock.advance(2 * ms + 5000);
+      expect(asker.reads(said)).toEqual([0, 1, 2]);
+      expect(asker.learned).toContain(memberOf(author));
+      const asks = net.asks().length;
+      expect(asks).toBe(all.filter((at) => at < ms).length + 1);
+      await net.clock.advance(600_000);
+      expect(net.asks()).toHaveLength(asks);
+      expect(net.clock.pending).toEqual([]);
+    },
+  );
+
+  it('ответ, который ничего не дал, — всё равно ответ: больше не спрашивают', async () => {
+    const { net, author, people, recall } = await gathering(1);
+    people[0]!.lies = silent;
+    await recall(await talk(author, 1), 2000);
+    people[0]!.lies = null;
+    await net.clock.advance(600_000);
+    expect(net.asks()).toHaveLength(2);
+  });
+
+  it('повтор — одна просьба на всё, о чём промолчал, а не по просьбе на сообщение', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    people[0]!.lies = silent;
+    const said = await talk(author, 3);
+    for (const message of said) await recall([message], 2000);
+    await net.clock.advance(3_600_000);
+    const sizes = net.asks().map(({ data }) => idsOf(asker, data).length);
+    expect(sizes).toEqual([1, 1, 1, 3, 3, 3, 3, 3]);
+  });
+
+  it('и не больше, чем в неё помещается: об остальном — как только отозвался', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    const said = await talk(author, IDS_MAX + 40);
+    people[0]!.opened(said).lies = silent;
+    await recall(said, 4000);
+    people[0]!.lies = null;
+    await net.clock.advance(20_000);
+    expect(asker.reads(said)).toHaveLength(said.length);
+    const sizes = net.asks().map(({ data }) => idsOf(asker, data).length);
+    expect(sizes).toEqual([IDS_MAX, 40, IDS_MAX, 40]);
+  });
+
+  it('отозвался — счёт начат заново; новое сообщение промолчавшему счёта не меняет', async () => {
+    const { net, author, people, recall } = await gathering(1);
+    people[0]!.lies = silent;
+    const said = await talk(author, 4);
+    await recall([said[0]!], 20_000);
+    expect(times(net)).toEqual(all.slice(0, 3));
+    await recall([said[1]!], 5000);
+    expect(times(net)).toEqual([...all.slice(0, 3), 20_000]);
+    await net.clock.advance(20_000);
+    // Следующая просьба — в прежний срок и об обоих.
+    expect(times(net).slice(4)).toEqual(all.slice(3, 4));
+    people[0]!.lies = null;
+    await net.clock.advance(60_000);
+    expect(times(net).slice(5)).toEqual(all.slice(4, 5));
+    people[0]!.lies = silent;
+    const [asks, start] = [net.asks().length, net.clock.now];
+    await recall([said[2]!], 3_600_000);
+    expect(
+      net
+        .asks()
+        .slice(asks)
+        .map(({ at }) => at - start),
+    ).toEqual(all);
+  });
+
+  it('то, о чём он промолчал, дал другой, — повтора нет; а о новом его спросят снова', async () => {
+    const { net, asker, author, people, recall } = await gathering(2);
+    const [mute, kind] = people as [Person, Person];
+    const [one, two] = (await talk(author, 2)) as [Said, Said];
+    mute.lies = silent;
+    kind.opened([one]);
+    const inside = (...here: Person[]) => {
+      asker.rcp = here.map(({ member }) => member);
+      asker.authors.noticed();
+    };
+    inside(mute);
+    await recall([one], 2000);
+    inside(mute, kind);
+    await net.clock.advance(60_000);
+    expect(asker.reads([one])).toEqual([0]);
+    expect(net.asks().filter(({ to }) => to === mute.member)).toHaveLength(1);
+    await recall([two], 20_000);
+    expect(net.asks().filter(({ to }) => to === mute.member)).toHaveLength(1 + 3);
+  });
+
+  it('вышел и вернулся — спрошен снова, как впервые', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    const [person] = people as [Person];
+    person.lies = silent;
+    await recall(await talk(author, 1), 3_600_000);
+    expect(net.asks()).toHaveLength(6);
+    asker.gone(person.member);
+    await net.clock.advance(60_000);
+    expect(net.asks()).toHaveLength(6);
+    const start = net.clock.now;
+    await asker.knows(person.me);
+    await net.clock.advance(3_600_000);
+    expect(
+      net
+        .asks()
+        .slice(6)
+        .map(({ at }) => at - start),
+    ).toEqual(all);
+    // Ушёл, пока его ждали, — и срок ушёл с ним.
+    await recall(await talk(author, 2), 3000);
+    asker.gone(person.member);
+    expect(net.clock.pending).toEqual([]);
+  });
+
+  it('остальных молчащий не задерживает: ни повторами, ни новым сообщением', async () => {
+    const { net, asker, author, people, recall } = await gathering(2);
+    const [mute, kind] = people as [Person, Person];
+    mute.lies = silent;
+    const said = await talk(author, 8);
+    kind.opened(said);
+    // Пока не спросят именно того, кто молчит.
+    for (let n = 0; !net.asks().some(({ to }) => to === mute.member); n++) await recall([said[n]!], 2000);
+    for (let n = 0; n < 3; n++) {
+      const fresh = await talk(author, 1, 5 + n);
+      kind.opened(fresh);
+      await net.clock.advance(2000);
+      expect(await recall(fresh, 100)).toEqual([]);
+    }
+    expect(asker.metrics).toEqual([]);
+  });
+
+  it('тридцать молчат, а ключ — у того, кого спросят последним: пока не спросили всех, никого не спрашивают второй раз', async () => {
+    const { net, asker, author, people, asked, recall } = await gathering(31);
+    const said = await talk(author, 1);
+    for (const person of people)
+      person.opened(said).lies = (from, data) => {
+        if (new Set(asked()).size === people.length) return person.exchange.answer(from, data);
+      };
+    // Каждому — полторы секунды, и общий предел просьб здесь не мешает.
+    await recall(said, people.length * ANSWER_MS);
+    expect(asker.reads(said)).toEqual([0]);
+    expect(net.asks()).toHaveLength(people.length);
+    await net.clock.advance(3_600_000);
+    expect(net.asks()).toHaveLength(people.length);
+  });
+
+  it('ключа нет ни у кого — узнают об этом, как только спрошен последний; а повторов у каждого те же пять', async () => {
+    const { net, author, people, recall } = await gathering(30);
+    for (const person of people) person.lies = silent;
+    const said = await talk(author, 1);
+    expect(await recall(said, people.length * ANSWER_MS)).toEqual([lostOf(said[0]!)]);
+    await net.clock.advance(3_600_000);
+    const count = (person: Person) => net.asks().filter(({ to }) => to === person.member).length;
+    expect(people.map(count)).toEqual(people.map(() => 6));
+    expect(net.clock.pending).toEqual([]);
+  });
+
+  it('новые сообщения повтора о прежнем не отодвигают, сколько бы их ни было', async () => {
+    const { net, asker, author, people, recall } = await gathering(5);
+    const [mute] = people as [Person];
+    mute.lies = silent;
+    const said = await talk(author, 240);
+    // Остальные отвечают сразу, что ключа нет, но спросить каждого о каждом новом успевают не сразу.
+    for (const message of said) await recall([message], 1000);
+    const about = net
+      .asks()
+      .filter(({ to, data }) => to === mute.member && idsOf(asker, data).includes(said[0]!.id))
+      .map(({ at }, _, [first]) => at - first!.at);
+    expect(about).toHaveLength(all.length);
+    about.forEach((at, n) => expect(at - all[n]!).toBeLessThan(15_000 + n * 3000));
+  });
+
+  it('спрошен о том же последний — повтор уходит сразу, хотя очередь ещё спрашивает о новом', async () => {
+    const { net, asker, author, people, asked, recall } = await gathering(26);
+    const [one, two] = (await talk(author, 2)) as [Said, Said];
+    for (const person of people)
+      person.lies = (from, data) => {
+        if (person !== asked()[0]) return person.exchange.answer(from, data);
+      };
+    await recall([one], 14_000);
+    await recall([two], 60_000);
+    const first = new Map<Member, number>();
+    const about = net.asks().filter(({ data }) => idsOf(asker, data).includes(one.id));
+    for (const { to, at } of about) if (!first.has(to)) first.set(to, at);
+    expect(first.size).toBe(people.length);
+    const last = Math.max(...first.values());
+    const again = about.find(({ to, at }) => to === asked()[0]!.member && at > first.get(to)!)!;
+    expect(again.at).toBeGreaterThanOrEqual(last);
+    expect(again.at).toBeLessThan(last + 2000);
+    expect(net.asks().filter(({ at }) => at > again.at).length).toBeGreaterThan(5);
+  });
+
+  it('молчат все — повторы друг друга не ждут, хотя о новом спрошены ещё не все', async () => {
+    const { net, asker, author, people, recall } = await gathering(12);
+    for (const person of people) person.lies = silent;
+    const [one, two] = (await talk(author, 2)) as [Said, Said];
+    await recall([one], 42_000);
+    // Пока о новом спрашивают по одному, третьему повтору о прежнем приходит срок.
+    await recall([two], 120_000);
+    for (const person of people) {
+      const at = net
+        .asks()
+        .filter(({ to, data }) => to === person.member && idsOf(asker, data).includes(one.id))
+        .map((ask) => ask.at);
+      expect(at.length).toBeGreaterThan(4);
+      // Со второго повтора: первый ждал, пока о прежнем спросят всех.
+      const late = at.slice(2).map((ask, n) => ask - at[n + 1]! - ANSWER_MS - PAUSES[n + 1]!);
+      expect(Math.max(...late)).toBeLessThan(2000);
+    }
+  });
+
+  it.each([4, 25])(
+    'очередь просьб встала на сбое (%i) — повтор её не ждёт, и ответ на него её поднимает',
+    async (count) => {
+      const { net, asker, author, people, asked, recall } = await gathering(count);
+      const said = await talk(author, 1);
+      let mute = true;
+      for (const person of people)
+        person.lies = (from, data) => {
+          if (!mute || person !== asked()[0]) return person.exchange.answer(from, data);
+        };
+      // Попытка, в которой остался один последний, не началась. Когда их много, повторить первому к тому мигу уже пора.
+      const { responderRank: real } = await vi.importActual<typeof import('..')>('..');
+      vi.mocked(responderRank).mockImplementation((...args) => {
+        if (net.asks().length === count - 1) throw new Error('сбой');
+        return real(...args);
+      });
+      await recall(said, count * 1000);
+      expect(asker.metrics).toEqual(['chat_error']);
+      vi.mocked(responderRank).mockImplementation(real);
+      mute = false;
+      people.find((person) => !asked().includes(person))!.opened(said);
+      await net.clock.advance(30_000);
+      expect(asker.reads(said)).toEqual([0]);
+    },
+  );
+
+  it('связи нет у самого просящего — повтор ждёт её и тогда уходит', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    const [person] = people as [Person];
+    const said = await talk(author, 2);
+    person.opened(said).lies = silent;
+    await recall([said[0]!], 2000);
+    person.lies = null;
+    net.fate = () => 'lost';
+    // Повторить уже пора, а попросить снова — ещё нет.
+    await recall([said[1]!], 4900);
+    expect(net.asks()).toHaveLength(2);
+    net.fate = () => 'ok';
+    asker.exchange.reconnected();
+    await net.clock.advance(3000);
+    expect(asker.reads(said)).toEqual([0, 1]);
+  });
+
+  it('сеанс кончился — и сроки с ним', async () => {
+    const { net, asker, author, people, recall } = await gathering(3);
+    for (const person of people) person.lies = silent;
+    await recall(await talk(author, 1), 7000);
+    const asks = net.asks().length;
+    expect(net.clock.pending.length).toBeGreaterThan(0);
+    asker.exchange.close();
+    expect(net.clock.pending).toEqual([]);
+    await net.clock.advance(600_000);
+    expect(net.asks()).toHaveLength(asks);
   });
 });
 
@@ -946,7 +1247,7 @@ describe('повтор сам', () => {
     net.fate = () => 'lost';
     expect(await recall(said, 100)).toEqual([lostOf(said[0]!, false)]);
     asker.exchange.noticed();
-    await net.clock.advance(5000);
+    await net.clock.advance(4000);
     expect(net.asks()).toHaveLength(1);
     net.fate = () => 'ok';
     asker.exchange.reconnected();
@@ -973,6 +1274,124 @@ describe('повтор сам', () => {
   });
 });
 
+describe('просьба не дошла до ядра, а связь есть', () => {
+  /** Через сколько просят сами — после каждой, которая не дошла. */
+  const PAUSES = [5000, 10_000, 20_000, 40_000, 80_000];
+  const row = (from = 0) => PAUSES.reduce((at, pause) => [...at, at.at(-1)! + pause], [from]);
+  const times = (net: Net, from: number) => net.asks().map(({ at }) => at - from);
+
+  it('просят сами через 5, 10, 20, 40 и 80 секунд — и ждут связи или новой просьбы страницы', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    const [one, two] = (await talk(author, 2)) as [Said, Said];
+    people[0]!.opened([one, two]);
+    net.fate = () => 'lost';
+    const start = net.clock.now;
+    expect(await recall([one], 100)).toEqual([lostOf(one, false)]);
+    await net.clock.advance(3_600_000);
+    expect(times(net, start)).toEqual(row());
+    expect(net.clock.pending).toEqual([]);
+    // Страница попросила — просьба идёт сейчас же, а ряд этим не начат заново.
+    await recall([two], 600_000);
+    expect(net.asks()).toHaveLength(row().length + 1);
+    // Связь вернулась — ряд с начала.
+    const back = net.clock.now;
+    asker.exchange.reconnected();
+    await net.clock.advance(3_600_000);
+    expect(times(net, back).slice(row().length + 1)).toEqual(row());
+    net.fate = () => 'ok';
+    asker.exchange.reconnected();
+    await net.clock.advance(3000);
+    expect(asker.reads([one, two])).toEqual([0, 1]);
+  });
+
+  it('дошла — ряд с начала', async () => {
+    const { net, asker, author, people, recall } = await gathering(1);
+    const said = await talk(author, 2);
+    people[0]!.opened(said);
+    net.fate = () => 'lost';
+    await recall([said[0]!], 20_000);
+    expect(net.asks()).toHaveLength(3);
+    net.fate = () => 'ok';
+    await net.clock.advance(20_000);
+    expect(asker.reads(said)).toEqual([0]);
+    net.fate = () => 'lost';
+    const start = net.clock.now;
+    await recall([said[1]!], 3_600_000);
+    expect(times(net, start).slice(4)).toEqual(row());
+  });
+
+  it.each([
+    ['сам', 1],
+    ['по новой просьбе страницы, когда сами уже не просят', Infinity],
+  ])('повтор промолчавшему, которому вышел срок, уходит тоже — %s', async (_, losses) => {
+    const { net, asker, author, people, recall } = await gathering(2);
+    const [mute, kind] = people as [Person, Person];
+    const [one, two] = (await talk(author, 2)) as [Said, Said];
+    mute.opened([one]).lies = () => {};
+    kind.opened([two]);
+    await recall([one], 4000);
+    mute.lies = null;
+    // Не дошла просьба о другом, а повтору пришёл срок, пока просить нельзя.
+    let lost = 0;
+    net.fate = (_, { kind }) => (kind === 'ask' && lost++ < losses ? 'lost' : 'ok');
+    await recall([two], 4000);
+    expect(asker.reads([one])).toEqual([]);
+    if (losses > 1) {
+      await net.clock.advance(600_000);
+      losses = 0;
+      void asker.exchange.recall([two]);
+    }
+    await net.clock.advance(6000);
+    expect(asker.reads([one, two])).toEqual([0, 1]);
+  });
+
+  it('промолчавшему не повторяют раньше, чем спросят того, до кого просьба не дошла', async () => {
+    const { net, asker, author, people, asked, recall } = await gathering(2);
+    const said = await talk(author, 1);
+    for (const person of people)
+      person.opened(said).lies = (from, data) => {
+        if (person !== asked()[0]) return person.exchange.answer(from, data);
+      };
+    net.fate = () => (net.asks().length === 2 ? 'lost' : 'ok');
+    await recall(said, 60_000);
+    expect(asker.reads(said)).toEqual([0]);
+    const [mute, kind] = asked();
+    expect(asked()).toEqual([mute, kind, kind]);
+  });
+
+  it('две не дошли разом — это одна неудача', async () => {
+    const { net, author, people, recall } = await gathering(2);
+    const said = await talk(author, 2);
+    for (const person of people) person.lies = () => {};
+    const start = net.clock.now;
+    await recall([said[0]!], ANSWER_MS + 5000 - 50);
+    // О том, что просьба не дошла, узнают не сразу: за это время ушла ещё одна — повтор.
+    const post = net.post.bind(net);
+    net.post = async (from, command) => {
+      const result = await post(from, command);
+      await new Promise<void>((done) => net.clock.timer(net.clock.now + 100, done));
+      return result;
+    };
+    net.fate = () => 'lost';
+    await recall([said[1]!], 30_000);
+    const at = times(net, start).slice(2);
+    expect(at.slice(0, 2)).toEqual([6450, 6500]);
+    // Дальше — через пять секунд и через десять, а не через десять и через двадцать.
+    expect([...new Set(at.slice(2))]).toEqual([6550 + 5000, 6550 + 5000 + 100 + 10_000]);
+  });
+
+  it('сеанс кончился — и срок с ним', async () => {
+    const { net, asker, author, recall } = await gathering(1);
+    net.fate = () => 'lost';
+    await recall(await talk(author, 1), 1000);
+    expect(net.clock.pending).toHaveLength(1);
+    asker.exchange.close();
+    expect(net.clock.pending).toEqual([]);
+    await net.clock.advance(600_000);
+    expect(net.asks()).toHaveLength(1);
+  });
+});
+
 describe('конец и сбои', () => {
   it('конец посреди ожидания: просьбы решены, больше ни команд, ни памяти', async () => {
     const { net, asker, author, people } = await gathering(3);
@@ -985,7 +1404,9 @@ describe('конец и сбои', () => {
     asker.exchange.close();
     for (const one of [asker.content, asker.messages]) one.wipe();
     await net.clock.advance(60_000);
-    expect(done).toEqual(said.slice(0, 2).map((it) => [lostOf(it)]));
+    // Чьё имя посчитано раньше, решает машина: порядок двух просьб страницы не обещан.
+    expect(done).toHaveLength(2);
+    expect(done).toEqual(expect.arrayContaining(said.slice(0, 2).map((it) => [lostOf(it)])));
     expect(net.asks()).toHaveLength(1);
     expect(net.clock.pending).toEqual([]);
     expect(await asker.exchange.recall([said[2]!])).toEqual([lostOf(said[2]!)]);

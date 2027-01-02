@@ -1,10 +1,11 @@
 import { ConnectionQuality } from 'livekit-client';
-import type { Admission, Command, RoomEvent, Snapshot } from '../api/types';
+import type { Admission, Command, Message, RoomEvent, Snapshot } from '../api/types';
 import { ApiError, RoomApi } from '../api/client';
 import { MediaSession, type DeafenedState, type DeviceChoice } from '../media/session';
 import { decodableCodecs, decodesOption, parseDecodes } from '../media/decode-caps';
 import { currentPlatform } from '../media/platform';
 import { ControlChannel } from './control';
+import type { ChatView, SealedChat, Unsent } from './chat-view';
 import type { Wire, WireSignal } from './e2ee-wire';
 import { Store } from './store';
 import { Uploader } from './uploader';
@@ -191,6 +192,17 @@ export class Meeting {
   readonly encryption = new Store<EncryptionState | null>(null);
   /** Ключи шифрованной встречи: ставит связка; в открытой их нет. */
   keys: MeetingKeys | null = null;
+  /** Чат шифрованной встречи (Р-204); `null` — его нет: встреча открытая или шифруется без чата. Пишет сюда связка. */
+  readonly chat = new Store<ChatView | null>(null);
+  /** Моё сообщение шифрованной встречи ждёт смены ключей дольше обычной отправки. */
+  readonly waiting = new Store(false);
+  /**
+   * Почему моё сообщение шифрованной встречи не ушло, словами под полем; пусто — говорить не о чем. Как и {@link draft},
+   * живёт у встречи: панель закрывается, а сообщение может оказаться принятым и без неё.
+   */
+  readonly unsent = new Store<Unsent>('');
+  /** Кто запечатывает и открывает: ставит связка. */
+  sealed: SealedChat | null = null;
   /** Бот музыки во встрече, и я сам на связи: только тогда музыка звучит у этого слушателя. */
   private musicPresent = false;
   /** Встреча кончилась: ленте больше нечего сообщать медиа ({@link stopMusic}). */
@@ -225,6 +237,10 @@ export class Meeting {
       this.requireOpen();
       const { cards } = await this.api.e2eeCards(members);
       return cards.map(({ participantId, card }) => ({ member: participantId, card }));
+    },
+    messages: async (before) => {
+      this.requireOpen();
+      return this.api.messages(before);
     },
     reread: async () => {
       // Счётом запросов, а не часами: их шаг бывает груб, и запрос, начатый чуть раньше просьбы, сошёл бы за новый.
@@ -515,6 +531,19 @@ export class Meeting {
       canApprove: allowed(snapshot, self, 'participant.approve'),
     };
   }
+  /**
+   * Чужое сообщение: звук, непрочитанное и уведомление Windows. Сообщение шифрованной встречи называет связка, когда оно
+   * открылось, и без текста: уведомление остаётся в журнале системы.
+   */
+  arrived(
+    id: string,
+    { name, text, unverified }: Pick<Message, 'name'> & { text: string | null; unverified?: boolean },
+  ) {
+    this.cue('message', id);
+    const { focused, visible } = this.windowState.get();
+    if (!(this.chatOpen.get() && focused && visible)) this.unread.update((n) => n + 1);
+    this.notifier.notify({ kind: 'message', name, text, unverified }, this.notifyContext());
+  }
   /** Человек смотрит в открытый чат — всё прочитано. Значка на иконке панели задач нет (R138). */
   private attend = () => {
     const { focused, visible } = this.windowState.get();
@@ -556,13 +585,14 @@ export class Meeting {
    */
   private show(told: Snapshot) {
     const snapshot = this.withoutChat(told);
+    if (snapshot !== told && told.messages.length) this.signal({ type: 'history', messages: told.messages });
     const read = this.snapshot.get().messages.filter((message) => message.expiresAt > Date.now());
     const kept = this.endsForMe(snapshot) && !snapshot.messages.length && read.length > 0;
     this.messagesKept.set(kept);
     this.over.set(!!snapshot.closedAt);
     this.snapshot.set(kept ? { ...snapshot, messages: read } : snapshot);
   }
-  /** Чата в шифрованной встрече нет, и ядро сообщений в неё не принимает: пришедшее — слова самого сервера. */
+  /** В снимке шифрованной встречи сообщений не бывает: конверт видит только связка, а открытое — слова самого сервера. */
   private withoutChat(snapshot: Snapshot): Snapshot {
     return encrypted(this.admission) ? { ...snapshot, messages: [] } : snapshot;
   }
@@ -734,7 +764,7 @@ export class Meeting {
   private event = (event: RoomEvent, live: boolean) => {
     // Окно технических работ приближается или отменено (R194): данные — в возможностях сервера.
     if (event.type === 'maintenance.warning') wakeMaintenanceWatch();
-    // Сообщение, которого в шифрованной встрече быть не может (см. `withoutChat`): учтён его номер — и только.
+    // Сообщение шифрованной встречи (см. `withoutChat`): здесь учтён его номер, а само оно — дело связки.
     const unheard = event.type === 'message.created' && encrypted(this.admission);
     if (live && !this.ended.get() && !unheard) {
       if (event.type === 'screen.started') this.cue('screen', event.eventId);
@@ -745,13 +775,8 @@ export class Meeting {
         event.type === 'message.created' &&
         event.payload.message &&
         event.payload.message.participantId !== this.admission.participantId
-      ) {
-        this.cue('message', event.eventId);
-        const { focused, visible } = this.windowState.get();
-        if (!(this.chatOpen.get() && focused && visible)) this.unread.update((n) => n + 1);
-        const { name, text } = event.payload.message;
-        this.notifier.notify({ kind: 'message', name, text }, this.notifyContext());
-      }
+      )
+        this.arrived(event.eventId, event.payload.message);
       // The room hears a screen start; only the person sharing hears that somebody came to
       // watch it. Everyone else getting that cue would be telling them about a stranger
       // arriving at a stream they are not running.
@@ -767,9 +792,10 @@ export class Meeting {
     // снимок её номер уже учёл: самой её в нём всё равно нет.
     if (unheard || event.type === 'e2ee.card' || event.type === 'e2ee.profile') {
       if (this.follows(event)) this.passed = event.sequence;
-      const { participantId: member, data } = event.payload;
+      const { participantId: member, data, message } = event.payload;
       if (event.type === 'e2ee.card' && member && typeof data === 'string')
         this.signal({ type: 'card', member, data });
+      if (unheard && message) this.signal({ type: 'message', message, live });
       return;
     }
     /*
@@ -905,6 +931,20 @@ export class Meeting {
   serverNow(): number {
     return Date.now() + this.clockOffset;
   }
+  /** Сказать в чат: в открытой встрече — командой, в шифрованной — конвертом, и мимо него текст не уходит ничем. */
+  async say(text: string): Promise<void> {
+    if (!this.sealed) return void (await this.command('message.send', text));
+    await this.sealed.say(text);
+    noteFeature('chat');
+  }
+  /** Прочитать прежнюю страницу шифрованного чата; переписка открытой встречи и так вся здесь. */
+  async earlier(): Promise<void> {
+    await this.sealed?.earlier();
+  }
+  /** Не ждать смены ключей: отправка кончается, а текст остаётся в поле. */
+  unsay(): void {
+    this.sealed?.unsay();
+  }
   async command(
     type: Command['type'],
     text?: string,
@@ -919,6 +959,13 @@ export class Meeting {
       'provider' | 'kind' | 'contentId' | 'positionMs' | 'option' | 'seat' | 'chips' | 'card' | 'under'
     >,
   ) {
+    // Открытый текст шифрованной встречи ядро отвергнет, но прочтёт: до него он не доходит, кто бы ни говорил.
+    if (type === 'message.send' && encrypted(this.admission))
+      throw new ApiError(
+        409,
+        'E2EE_CONTENT',
+        t(($) => $.errors.E2EE_CONTENT),
+      );
     // Согласие человека — ключам, и раньше команды: ключ уходит только строке, которая внутри, и отказ ядра его не отменяет.
     if (type === 'participant.approve' && targetId) this.keys?.approve(targetId);
     const ack = await this.control
@@ -1364,6 +1411,7 @@ export class Meeting {
     this.report();
     if (!this.disposed) meetingEnded();
     this.disposed = true;
+    this.sealed?.dispose();
     clearInterval(this.syncTimer);
     if (this.cameraHoldTimer) clearTimeout(this.cameraHoldTimer.id);
     this.stopViews();

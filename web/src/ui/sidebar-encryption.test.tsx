@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Meeting } from '../core/meeting';
-import type { EncryptionState } from '../core/meeting-encryption';
+import { chatOffered, type EncryptionState } from '../core/meeting-encryption';
 import { Store } from '../core/store';
 import { encryptionState as state, tilesOf } from './encryption/testing';
 
@@ -100,6 +100,16 @@ it('вместо чата — почему его нет: ни поля, ни с
   expect(screen.queryByRole('button', { name: 'Прикрепить файл' })).toBeNull();
   expect(document.querySelector('input[type="file"]')).toBeNull();
   expect(files).not.toHaveBeenCalled();
+});
+
+it('сервер уже даёт чат новым встречам — ранняя говорит, что у неё его нет и где он есть', () => {
+  chatOffered.set(true);
+  show('chat', 1);
+  expect(screen.getByText('В этой встрече чата нет')).toBeInTheDocument();
+  expect(screen.getByText('Он есть в новых зашифрованных встречах.')).toBeInTheDocument();
+  expect(screen.queryByText(/пока выключен/)).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  chatOffered.set(false);
 });
 
 it('вышел из идущей встречи — на месте чата то же: читать переписку и файлы не зовут', () => {

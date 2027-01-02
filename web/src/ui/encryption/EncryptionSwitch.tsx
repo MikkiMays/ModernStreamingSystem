@@ -1,5 +1,7 @@
 import { useTranslation } from 'react-i18next';
+import { chatOffered } from '../../core/meeting-encryption';
 import { Switch } from '../kit';
+import { useStore } from '../primitives';
 
 /**
  * «Сквозное шифрование» у новой встречи. Чего встреча при этом лишается и кто в неё не войдёт — сказано сразу, пока
@@ -16,6 +18,7 @@ export function EncryptionSwitch({
   onChange: (on: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const chat = useStore(chatOffered);
   return (
     <Switch
       className="prejoin-switch"
@@ -27,7 +30,9 @@ export function EncryptionSwitch({
         cannot
           ? t(($) => $.prejoin.encryption.unavailable)
           : on
-            ? t(($) => $.prejoin.encryption.on)
+            ? chat
+              ? t(($) => $.prejoin.encryption.onWithChat)
+              : t(($) => $.prejoin.encryption.on)
             : undefined
       }
     />

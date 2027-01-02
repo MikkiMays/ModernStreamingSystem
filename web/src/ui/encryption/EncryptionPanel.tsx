@@ -2,13 +2,16 @@ import { EyeOff, KeyRound, Lock, ShieldCheck, ShieldQuestionMark } from 'lucide-
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EncryptionState, EncryptionView } from '../../core/meeting-encryption';
-import { shownName } from '../../core/peer-names';
+import { shownName } from '../../core/participant-name';
 import { Button } from '../kit';
 import { AdmitButton } from './AdmitButton';
 import type { Moments } from './desk';
 import { CardFace, CardName, cardName, named, Parted, Phrase, type Named } from './names';
 import { useSteady } from './steady';
 import { panelOf, type PanelView } from './view';
+
+/** Что сервер видит и в зашифрованной встрече. */
+const SEEN = ['people', 'name', 'chat', 'media', 'games', 'traffic'] as const;
 
 /**
  * Панель «Шифрование»: кто получает мой ключ, кто нет, и что сервер видит всё равно. Разделы идут подряд, без
@@ -18,6 +21,7 @@ export function EncryptionPanel({
   state,
   moments,
   people,
+  chat = false,
   onAdmit,
   onPeople,
 }: {
@@ -25,6 +29,8 @@ export function EncryptionPanel({
   moments: Moments;
   /** Участники в порядке списка и их имена со слов сервера. */
   people: readonly Named[];
+  /** Во встрече есть чат: он шифруется вместе с голосом. */
+  chat?: boolean;
   onAdmit: (id: string) => void;
   /** «Все участники»: вкладка панели встречи. */
   onPeople: () => void;
@@ -117,7 +123,7 @@ export function EncryptionPanel({
           ) : (
             <>
               <h3>{t(($) => $.encryption.panel.on.title)}</h3>
-              <p>{t(($) => $.encryption.panel.on.text)}</p>
+              <p>{chat ? t(($) => $.encryption.panel.on.withChat) : t(($) => $.encryption.panel.on.text)}</p>
             </>
           )}
         </div>
@@ -164,7 +170,7 @@ export function EncryptionPanel({
 
       <Section title={t(($) => $.encryption.panel.server.title)}>
         <ul className="encryption-panel__facts">
-          {(['people', 'name', 'media', 'games', 'traffic'] as const).map((fact) => (
+          {SEEN.filter((fact) => chat || fact !== 'chat').map((fact) => (
             <li key={fact}>{t(($) => $.encryption.panel.server[fact])}</li>
           ))}
         </ul>
@@ -172,7 +178,7 @@ export function EncryptionPanel({
 
       <Section title={t(($) => $.encryption.panel.off.title)}>
         <ul className="encryption-panel__facts">
-          {(['chat', 'board', 'preview'] as const).map((thing) => (
+          {([chat ? 'files' : 'chat', 'board', 'preview'] as const).map((thing) => (
             <li key={thing}>{t(($) => $.encryption.panel.off[thing])}</li>
           ))}
         </ul>

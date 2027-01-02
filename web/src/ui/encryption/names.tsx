@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EncryptionState } from '../../core/meeting-encryption';
-import { shownName } from '../../core/peer-names';
+import { shownName } from '../../core/participant-name';
 import type { Translate } from '../../i18n';
 import { Avatar } from '../primitives';
 import type { Moments } from './desk';

@@ -108,7 +108,7 @@ export function serverInfo(): Promise<Capabilities> {
     rememberQuality(capabilities);
     rememberScreens(capabilities);
     // Предлагает ли сервер шифрованные встречи: от этого зависит, проверять ли умение страницы (Р-194).
-    serverEncryption(capabilities.e2ee);
+    serverEncryption(capabilities.e2ee, capabilities.e2eeChat);
     // Медиаузлы (R195): замер пути до каждого — в фоне, сразу; к «Создать встречу» он уже готов.
     nodeProbe.schedule(capabilities.nodes ?? []);
     return capabilities;

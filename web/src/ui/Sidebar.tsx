@@ -1,9 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
-  Copy,
   Download,
   File,
   FileUp,
@@ -13,7 +12,6 @@ import {
   Pause,
   Play,
   Presentation,
-  Send,
   Ticket,
   UserPlus,
   UserX,
@@ -21,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { Participant } from '../api/types';
 import type { Meeting } from '../core/meeting';
-import { encrypted } from '../core/meeting-encryption';
+import { encrypted, withChat } from '../core/meeting-encryption';
 import { Avatar, useStore } from './primitives';
 import { Button, IconButton, Tab, TabList, TabPanel, Tabs } from './kit';
 import { Track } from 'livekit-client';
@@ -35,23 +33,21 @@ import { allowed } from '../core/permissions';
 import { serverInfo } from '../core/session';
 import { humans } from '../core/people';
 import { told } from '../core/peer-names';
-import {
-  composerHeight,
-  DEFAULT_FILE_MAX_BYTES,
-  formatBytes,
-  MAX_PENDING,
-  oversize,
-  pastedImage,
-} from './chat';
+import { DEFAULT_FILE_MAX_BYTES, formatBytes, MAX_PENDING, oversize, pastedImage } from './chat';
 import { ChatAttachments, type PendingFile } from './ChatAttachments';
+import { MessageMeta, MessageText, useCopyMessage } from './ChatMessage';
+import { Composer } from './Composer';
 import { useVoiceTier } from './useVoice';
 import { ExecutableNote } from './abuse/Notices';
-import { ChatText } from './abuse/ChatText';
-import { locale } from '../i18n';
 import { boardFileKind } from '../core/board/export';
 import { backToStage } from './stage-context';
-import { failureText, FriendlyError } from '../core/failure';
+import { failureText } from '../core/failure';
 import { roomGone, useMeetingFiles } from './useMeetingFiles';
+import { lazyPart } from './lazy-part';
+
+/** Чат шифрованной встречи — отдельной частью: открытая её не загружает. */
+export const loadSealedChat = () => import('./encryption/SealedChat');
+const SealedChat = lazyPart(loadSealedChat);
 
 export type Panel = 'people' | 'chat' | 'services';
 export function Sidebar({
@@ -75,24 +71,19 @@ export function Sidebar({
   const uploading = useStore(meeting.uploader.state);
   const tracks = useStore(meeting.media.tracks);
   const [now, setNow] = useState(Date.now);
-  // Недописанное хранит встреча, а не панель: закрытая панель его не уносит (`Meeting.draft`).
-  const draft = useStore(meeting.draft);
-  const setDraft = (text: string) => meeting.draft.set(text);
   const [error, setError] = useState('');
   /** Почему выбранный файл не ушёл — у поля и в момент выбора (T02), а не подписью заранее. */
   const [refusal, setRefusal] = useState('');
   const [sending, setSending] = useState(false);
   /** Вложения над полем: уйдут вместе с текстом по Enter (R94). */
   const [pending, setPending] = useState<PendingFile[]>([]);
-  const [feedback, setFeedback] = useState('');
+  const { copy, copied } = useCopyMessage(setError);
   const [search, setSearch] = useState('');
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const fileInput = useRef<HTMLInputElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queryClient = useQueryClient();
-  // Чат и файлы в зашифрованной встрече ядро отвергает (`E2EE_CONTENT`): панель до отказа не доводит.
+  // Открытый текст и файлы зашифрованной встречи ядро отвергает (`E2EE_CONTENT`): чат у неё свой, а у ранних — никакого.
   const sealed = encrypted(meeting.admission);
   const { files, door } = useMeetingFiles(meeting, panel === 'chat');
   useEffect(() => {
@@ -182,7 +173,7 @@ export function Sidebar({
     не дошла, — над ним; у недошедшего — «Повторить» в полосе загрузки.
   */
   const send = async () => {
-    const text = draft;
+    const text = meeting.draft.get();
     if ((!text.trim() && !pending.length) || sending || !writable) return;
     setSending(true);
     setError('');
@@ -198,7 +189,7 @@ export function Sidebar({
       if (text.trim()) {
         await meeting.command('message.send', text);
         // Пока грузилось, могли дописать — стирается только отправленное.
-        if (meeting.draft.get() === text) setDraft('');
+        if (meeting.draft.get() === text) meeting.draft.set('');
         nearBottom.current = true;
       }
     } catch (e) {
@@ -207,28 +198,6 @@ export function Sidebar({
       setSending(false);
     }
   };
-  /*
-    Поле растёт по строкам до шести, а скрепка и «Отправить» стоят на линии его последней строки
-    (T02). Высоту считает `composerHeight` по настоящей высоте текста: CSS `field-sizing` умеет пока
-    не каждый браузер.
-  */
-  useLayoutEffect(() => {
-    const field = input.current;
-    if (!field) return;
-    const style = getComputedStyle(field);
-    const line = parseFloat(style.lineHeight) || 20;
-    const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-    field.style.height = 'auto';
-    const { height, scrolls } = composerHeight(field.scrollHeight, line, padding);
-    field.style.height = `${height}px`;
-    field.style.overflowY = scrolls ? 'auto' : 'hidden';
-  }, [draft, panel]);
-  useEffect(
-    () => () => {
-      if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
-    },
-    [],
-  );
   /*
     «Открыть на доске» у файла доски в чате (R154): файл ложится во встречу, доска забирает его и
     спрашивает, заменить её или добавить. Доски нет — сначала её открыть, если можно.
@@ -251,38 +220,11 @@ export function Sidebar({
       setError(failureText(e, 'board'));
     }
   };
-  const copyMessage = async (text: string) => {
-    setError('');
-    try {
-      if (!navigator.clipboard?.writeText)
-        throw new FriendlyError(
-          t(($) => $.sidebar.noClipboard),
-          'unsupported',
-        );
-      await navigator.clipboard.writeText(text);
-      setFeedback(t(($) => $.sidebar.copied));
-      if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
-      feedbackTimer.current = setTimeout(() => setFeedback(''), 2200);
-    } catch (e) {
-      setFeedback('');
-      setError(
-        failureText(
-          e,
-          'chat',
-          t(($) => $.sidebar.copyFailed),
-        ),
-      );
-    }
-  };
-  const time = (at: number) => (
-    <time dateTime={new Date(at).toISOString()}>
-      {new Date(at).toLocaleTimeString(locale(t), { hour: '2-digit', minute: '2-digit' })}
-    </time>
-  );
   return (
     <aside className="side-panel" aria-label={t(($) => $.sidebar.panel)}>
       <div className="panel-heading">
-        <h2>{t(($) => $.sidebar.titles[panel])}</h2>
+        {/* Файлов в зашифрованном чате нет, и обещать их в названии нечего. */}
+        <h2>{panel === 'chat' && sealed ? t(($) => $.dock.chat) : t(($) => $.sidebar.titles[panel])}</h2>
         <IconButton label={t(($) => $.sidebar.close)} onClick={onClose}>
           <X size={20} />
         </IconButton>
@@ -292,7 +234,7 @@ export function Sidebar({
           <Tab value="people">
             {t(($) => $.sidebar.people)} <span className="panel-tabs__count">{people.length}</span>
           </Tab>
-          <Tab value="chat">{t(($) => $.sidebar.chat)}</Tab>
+          <Tab value="chat">{sealed ? t(($) => $.dock.chat) : t(($) => $.sidebar.chat)}</Tab>
           <Tab value="services">{t(($) => $.sidebar.services)}</Tab>
         </TabList>
         <TabPanel value="people" className="panel-body people-panel">
@@ -410,7 +352,13 @@ export function Sidebar({
         </TabPanel>
         {sealed ? (
           <TabPanel value="chat" className="chat-panel">
-            <ChatOff />
+            {withChat(meeting.admission) ? (
+              <Suspense fallback={null}>
+                <SealedChat meeting={meeting} />
+              </Suspense>
+            ) : (
+              <ChatOff />
+            )}
           </TabPanel>
         ) : (
           <TabPanel
@@ -465,36 +413,21 @@ export function Sidebar({
                     className={'message' + (entry.message.participantId === self?.id ? ' own' : '')}
                     key={entry.id}
                   >
-                    <div className="message-meta">
-                      <strong>{entry.message.name}</strong>
-                      {time(entry.at)}
-                    </div>
-                    <div className="message-body">
-                      <p>
-                        <ChatText text={entry.message.text} />
-                      </p>
-                      <IconButton
-                        size="sm"
-                        label={t(($) => $.sidebar.copy)}
-                        className="message-copy"
-                        onClick={() => void copyMessage(entry.message.text)}
-                      >
-                        <Copy size={16} />
-                      </IconButton>
-                    </div>
+                    <MessageMeta name={entry.message.name} at={entry.at} />
+                    <MessageText text={entry.message.text} onCopy={copy} />
                   </div>
                 ) : (
                   <div
                     className={'message attachment-message' + (entry.file.ownerId === self?.id ? ' own' : '')}
                     key={entry.id}
                   >
-                    <div className="message-meta">
-                      <strong>
-                        {snapshot.participants.find((p) => p.id === entry.file.ownerId)?.name ??
-                          t(($) => $.sidebar.someone)}
-                      </strong>
-                      {time(entry.at)}
-                    </div>
+                    <MessageMeta
+                      name={
+                        snapshot.participants.find((p) => p.id === entry.file.ownerId)?.name ??
+                        t(($) => $.sidebar.someone)
+                      }
+                      at={entry.at}
+                    />
                     <div className="file-row">
                       <span className="file-icon">
                         <File size={20} />
@@ -616,11 +549,22 @@ export function Sidebar({
               files={pending}
               onRemove={(id) => setPending((current) => current.filter((item) => item.id !== id))}
             />
-            <form
-              className="composer"
-              onSubmit={(e) => {
+            <Composer
+              draft={meeting.draft}
+              writable={!!writable}
+              ended={!!ended}
+              sending={sending}
+              laden={pending.length > 0}
+              onSend={() => void send()}
+              onEdit={() => {
+                if (refusal) setRefusal('');
+              }}
+              onPaste={(e) => {
+                // Скриншот из буфера — вложением с превью (R94); текст вставляется как обычно.
+                const image = pastedImage(e.clipboardData);
+                if (!image) return;
                 e.preventDefault();
-                void send();
+                attach([image]);
               }}
             >
               <IconButton
@@ -631,45 +575,10 @@ export function Sidebar({
               >
                 <Paperclip size={20} />
               </IconButton>
-              <textarea
-                ref={input}
-                className="composer__input"
-                aria-label={t(($) => $.sidebar.message)}
-                placeholder={ended ? t(($) => $.sidebar.ended) : t(($) => $.sidebar.placeholder)}
-                rows={1}
-                maxLength={4000}
-                value={draft}
-                disabled={!writable}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  if (refusal) setRefusal('');
-                }}
-                onPaste={(e) => {
-                  // Скриншот из буфера — вложением с превью (R94); текст вставляется как обычно.
-                  const image = pastedImage(e.clipboardData);
-                  if (!image) return;
-                  e.preventDefault();
-                  attach([image]);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
-              />
-              <IconButton
-                label={t(($) => $.sidebar.send)}
-                type="submit"
-                className="composer__send"
-                disabled={(!draft.trim() && !pending.length) || sending || !writable}
-              >
-                <Send size={20} />
-              </IconButton>
-            </form>
-            {feedback && (
+            </Composer>
+            {copied && (
               <p className="chat-feedback" role="status">
-                {feedback}
+                {copied}
               </p>
             )}
           </TabPanel>

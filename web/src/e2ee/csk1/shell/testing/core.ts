@@ -31,6 +31,8 @@ export class Core {
   readonly rows = new Map<Member, Row>();
   /** Карточки всех, кто был: ядро хранит их до конца встречи — ими читают сообщения ушедших. */
   readonly archive = new Map<Member, Uint8Array>();
+  /** Ядро называет встречу беседой Telegram. */
+  telegram = false;
   /** Отказов по частоте. */
   refused = 0;
   /** Команды, принятые от строк, по порядку: копии. */
@@ -75,7 +77,7 @@ export class Core {
 
   snapshot(): TransportEvent & { type: 'snapshot' } {
     const rows: SnapshotRow[] = [...this.rows.values()].map(({ member, inside }) => ({ member, inside }));
-    return { type: 'snapshot', seq: this.seq, rows, telegram: false };
+    return { type: 'snapshot', seq: this.seq, rows, telegram: this.telegram };
   }
 
   post(from: Member, command: PostCommand): PostResult {

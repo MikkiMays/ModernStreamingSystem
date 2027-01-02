@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as csk1 from '..';
 import type { Machine, Member, View } from '../state';
-import { flip, sequence } from '../test-kit';
+import { flip, sequence, toHex } from '../test-kit';
 import { Authors, AUTHORS_MAX } from './authors';
 import { Cards } from './cards';
 import { createIdentity } from './identity';
@@ -53,7 +53,7 @@ describe('карточки авторов', () => {
     cards.pin(BORIS, boris.card);
     expect(authors.card(BORIS)).toBe(boris.card);
     expect(authors.card(ANNA)).toBe(me.card);
-    expect(authors.linked(ANNA)).toBe(true);
+    expect(authors.named(me.card)).toMatchObject({ name: 'Row 1', linked: true });
   });
 
   it('автор ушёл, карточка откреплена — помнится', async () => {
@@ -64,10 +64,10 @@ describe('карточки авторов', () => {
       authors.leaving(member);
       cards.unpin(member);
     }
-    expect(authors.card(BORIS)!.name).toBe('Row 2');
-    expect(authors.linked(BORIS)).toBe(true);
+    expect(authors.named(authors.card(BORIS)!)).toEqual({
+      ...{ hello: toHex(card.helloId), name: 'Row 2', linked: true },
+    });
     expect(authors.card(VERA)).toBeNull();
-    expect(authors.linked(VERA)).toBe(false);
   });
 
   it('карточка от ядра проверена как всякая, а модуль о ней не знает', async () => {
@@ -75,7 +75,7 @@ describe('карточки авторов', () => {
     const [boris, vera] = [await row(BORIS), await row(VERA, { link: null })];
     expect(await authors.admit(BORIS, boris.card.bytes)).toBe(true);
     expect(await authors.admit(VERA, vera.card.bytes)).toBe(true);
-    expect([authors.linked(BORIS), authors.linked(VERA)]).toEqual([true, false]);
+    expect([BORIS, VERA].map((it) => authors.named(authors.card(it)!).linked)).toEqual([true, false]);
     expect(authors.card(BORIS)!.bytes).toEqual(boris.card.bytes);
     expect(metrics).toEqual([]);
   });
@@ -119,6 +119,22 @@ describe('карточки авторов', () => {
     expect(metrics).toEqual(['card_conflict']);
   });
 
+  it('строку узнали под одной карточкой — другой у неё не будет, от кого бы та ни пришла', async () => {
+    const { metrics, authors } = await shelf();
+    const [boris, twin, vera] = [await row(BORIS), await row(BORIS), await row(VERA)];
+    // Из истории — и потом от самого участника.
+    await authors.admit(BORIS, boris.card.bytes);
+    expect([authors.recognise(BORIS, twin.card), authors.recognise(BORIS, boris.card)]).toEqual([
+      false,
+      true,
+    ]);
+    // И наоборот.
+    expect(authors.recognise(VERA, vera.card)).toBe(true);
+    const other = await row(VERA);
+    expect(await authors.admit(VERA, other.card.bytes)).toBe(false);
+    expect(metrics).toEqual(['card_conflict', 'card_conflict']);
+  });
+
   it('известную карточку другая не сменит, и подписи её никто не проверяет', async () => {
     const { authors } = await shelf();
     const [boris, twin] = [await row(BORIS), await row(BORIS)];
@@ -156,6 +172,10 @@ describe('кого впустили', () => {
     // Ушёл не впущенным — таким и останется.
     expect(authors.admitted(VERA)).toBe(false);
     expect(told).toEqual([BORIS]);
+    // Вернулся — сказано снова: его опять есть о чём спросить.
+    around([BORIS], [BORIS]);
+    for (let i = 0; i < 2; i++) authors.noticed();
+    expect(told).toEqual([BORIS, BORIS]);
   });
 
   it('о вышедшем сказано один раз; раньше меня пришёл тот, кого я застал', async () => {

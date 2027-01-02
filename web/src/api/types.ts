@@ -5,6 +5,7 @@ import type { ProviderId } from '../core/cinema/providers';
 export type Participant = components['schemas']['Participant'] & { said?: string };
 export type Status = Participant['status'];
 export type Message = components['schemas']['Message'];
+export type MessagePage = components['schemas']['MessagePage'];
 export type Snapshot = Omit<
   components['schemas']['Snapshot'],
   'watch' | 'poker' | 'durak' | 'chess' | 'gartic' | 'you' | 'board' | 'participants'

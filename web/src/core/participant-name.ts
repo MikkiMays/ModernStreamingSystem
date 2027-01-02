@@ -33,3 +33,15 @@ export function nameFor({ roomId, participantId, snapshot }: Admission): string 
   const told = snapshot.participants.find(({ id }) => id === participantId)?.name;
   return cleanName(typedName(roomId) ?? told ?? '');
 }
+
+// Пробелы, управляющие и метки направления, заполнители хангыля, пустая клетка Брайля, знаки над отсутствующей буквой.
+const BLANK = /[\s\p{C}\p{Z}\p{M}\u115f\u1160\u2800\u3164\uffa0]/gu;
+
+// Знаки направления: U+2069 вывел бы имя из `<bdi>` и переставил слова рядом. В карточке их не бывает, у сервера — могут.
+const DIRECTION = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Имя, каким его можно показать; пустое на вид — `null`: вместо него пишется «Участник». */
+export function shownName(name: string | null): string | null {
+  const shown = (name ?? '').replace(DIRECTION, '');
+  return shown.replace(BLANK, '') ? shown : null;
+}

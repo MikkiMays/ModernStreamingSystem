@@ -1,0 +1,94 @@
+/*
+  Чат шифрованной встречи (Р-204): переписка, поле и пузыри — общие с открытой (`meeting-panel.css`), здесь только то,
+  чего там нет. Только токены.
+*/
+.sealed-log {
+  /* Место человека в ленте держит `kept-place.ts`: правка браузера поверх него сдвигала бы вдвое. */
+  overflow-anchor: none;
+  outline: none;
+}
+.sealed-log__past {
+  display: flex;
+  justify-content: center;
+  margin-bottom: var(--space-3);
+}
+.sealed-log__past > [aria-disabled] {
+  color: var(--muted);
+  cursor: default;
+}
+/* Слова самой переписки, а не людей: сколько сказано раньше, чего не прочитать, что не дошло. */
+.sealed-log__note {
+  margin: 0 0 var(--space-3);
+  padding-inline: var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+  text-align: center;
+  text-wrap: balance;
+}
+/* Выравнивание строк оторвало бы двоеточие от длинного имени на следующую. */
+.sealed-log__note:has(.peer-name) {
+  text-wrap: wrap;
+}
+/* «Пусто» занимает то, что осталось под словами о прежнем, иначе они уехали бы за верхний край. */
+.sealed-log:has(> .chat-empty) {
+  display: flex;
+  flex-direction: column;
+}
+.sealed-log > .chat-empty {
+  flex: 1 0 auto;
+  height: auto;
+}
+/* Имя бывает и одним длинным словом, а за ним ещё знак и время. */
+.sealed-log .message-meta strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sealed-log .message-meta time {
+  flex: none;
+}
+.sealed-log .unverified-sign {
+  align-self: center;
+  color: var(--muted);
+}
+.sealed-log .unverified-sign > svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+.sealed-log__quiet {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.sealed-log__quiet > p {
+  color: var(--text-secondary);
+}
+
+/* ---------- поле ---------- */
+/* Скрепки слева нет, и отступ от края — свой. */
+.composer > .composer__input:first-child {
+  padding-left: var(--space-3);
+}
+
+/* ---------- ждём ключей ---------- */
+/* Пустая строка стоит всегда и места не занимает: область диктора, появившуюся вместе со словами, он может не прочесть. */
+.chat-waiting {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-inline: var(--panel-pad);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+}
+.chat-waiting[data-shown] {
+  margin-bottom: var(--space-2);
+}
+.chat-waiting > .ui-button {
+  flex: none;
+}
+/* Длинное имя в этих словах обрезается, а не раздвигает панель. */
+.chat-waiting > [role='status'] {
+  min-width: 0;
+}

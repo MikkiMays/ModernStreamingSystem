@@ -2,7 +2,7 @@ import type { Admission, Participant, Snapshot } from '../api/types';
 import { t } from '../i18n';
 import { encrypted, type EncryptionState } from './meeting-encryption';
 import { typedName } from './meeting-mode';
-import { cleanName } from './participant-name';
+import { cleanName, shownName } from './participant-name';
 import type { Store } from './store';
 
 /**
@@ -13,18 +13,6 @@ import type { Store } from './store';
  *
  * Открытой встречи всё это не касается: ей возвращается то же самое, что пришло.
  */
-
-// Пробелы, управляющие и метки направления, заполнители хангыля, пустая клетка Брайля, знаки над отсутствующей буквой.
-const BLANK = /[\s\p{C}\p{Z}\p{M}\u115f\u1160\u2800\u3164\uffa0]/gu;
-
-// Знаки направления: U+2069 вывел бы имя из `<bdi>` и переставил слова рядом. В карточке их не бывает, у сервера — могут.
-const DIRECTION = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** Имя, каким его можно показать; пустое на вид — `null`: вместо него пишется «Участник». */
-export function shownName(name: string | null): string | null {
-  const shown = (name ?? '').replace(DIRECTION, '');
-  return shown.replace(BLANK, '') ? shown : null;
-}
 
 /** Каким именем участника назвал сервер — тем, кто покажет его с пометкой. */
 export const told = ({ name, said }: Pick<Participant, 'name' | 'said'>): string => said ?? name;

@@ -2,6 +2,7 @@ import type { Meeting } from '../../core/meeting';
 import type { EncryptionHost } from '../../core/meeting-encryption';
 import { secretFor } from '../../core/meeting-mode';
 import { nameFor } from '../../core/participant-name';
+import { noteRow, ownRows } from '../../core/recent';
 import { noteError } from '../../core/support';
 import { readLinkSecret } from '../csk1/link';
 import {
@@ -14,12 +15,16 @@ import {
   type TransportEvent,
 } from '../csk1/shell';
 import type { Member, Ms } from '../csk1/state';
+import { EncryptedChat } from './chat';
+import { keepPast, takePast } from './chat-past';
 import { exposeDebug } from './debug';
 import { createEncryptedMedia, type EncryptedMedia } from './media';
 import { mayRejoin, noteRejoin, rejoinsOf } from './rejoins';
 import { Shown } from './state';
 import { createTransport, type WireTransport } from './transport';
 
+/** С этого режима встреча шифрует и чат (Р-202). */
+const CHAT_MODE = 2;
 /** Сколько на связи сеанс ключей вправе не ответить на запуск. Отказ карточке, который повтор не исправит, транспорт
  *  отдаёт как «ответа не было», и сеанс повторял бы его без конца: человек сидел бы во встрече без звука. */
 const START_MS: Ms = 45_000;
@@ -67,6 +72,7 @@ class Glue {
   private readonly shown: Shown;
   private transport: WireTransport | null = null;
   private session: Session | null = null;
+  private chat: EncryptedChat | null = null;
   private closed = false;
   /** Встреча возвращается новой строкой: дальше решает приложение. */
   private returning = false;
@@ -127,7 +133,10 @@ class Glue {
       name: nameFor(meeting.admission),
       rejoins: rejoinsOf(this.roomId),
       ...{ transport, media: this.media.keys, env },
-      onView: () => this.shown.changed(),
+      onView: (view) => {
+        this.shown.changed();
+        this.chat?.viewed(view);
+      },
       onRejoin: () => this.rejoin('auto'),
       onEnd: (why) => this.over(why),
     });
@@ -135,6 +144,11 @@ class Glue {
     this.shown.session = session;
     this.media.onClosing(() => this.close());
     meeting.keys = { approve: this.approve };
+    if (meeting.admission.snapshot.e2ee! >= CHAT_MODE)
+      meeting.sealed = this.chat = new EncryptedChat(meeting, {
+        ...{ chat: session.chat, env, linked: this.link !== null },
+        ...{ past: takePast(this.roomId), rows: ownRows(this.roomId, this.me) },
+      });
     this.unsubscribe.push(exposeDebug(meeting.encryption, { session, transport, media: this.media }));
     // Ответа не ждут: сокет откроет сама встреча, а её запускают после связки.
     session.start().then(
@@ -162,7 +176,17 @@ class Glue {
     this.pauseStart();
     // Ответ доходит позже, чем дан: возврат мог успеть начаться, и ход назад не идёт.
     if (this.closed || this.returning) return;
-    if (result.ok) return this.shown.phase('running');
+    if (result.ok) {
+      const session = this.session!;
+      if (this.chat) {
+        // Перезагрузят страницу — по этой записи узнается своё.
+        const card = session.chat.author(this.me);
+        if (card) noteRow(this.roomId, { id: this.me, hello: card.hello });
+        this.chat.started();
+        this.chat.viewed(session.view());
+      }
+      return this.shown.phase('running');
+    }
     const { reason } = result;
     if (reason === 'stopped') return;
     if (reason === 'card-rejected') return this.rejoin('card');
@@ -213,6 +237,8 @@ class Glue {
     this.pauseStart();
     noteRejoin(this.roomId, now, { byPerson: why === 'human' });
     noteError(`E2EE_REJOIN ${why}`);
+    // Раньше разборки: в ней ждущее перестаёт ждать.
+    if (this.chat) keepPast(this.roomId, this.chat.past(), this.env);
     this.shown.phase('rejoining');
     this.host.rejoin(this.meeting);
   }
@@ -254,6 +280,7 @@ class Glue {
     this.cancelLeft?.();
     for (const off of this.unsubscribe.splice(0)) off();
     this.meeting.keys = null;
+    this.chat?.close();
     this.session?.stop();
     this.transport?.close();
     this.shown.close();

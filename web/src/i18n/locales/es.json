@@ -2473,6 +2473,7 @@
       "knockMany_other": "{{name}} y {{count}} más piden unirse",
       "admit": "Admitir",
       "deny": "Rechazar",
+      "message": "Nuevo mensaje",
       "mention": "{{name}} te mencionó",
       "join": "{{name}} se unió",
       "joinMany_one": "{{name}} y {{count}} más se unieron",
@@ -3000,6 +3001,7 @@
     "encryption": {
       "label": "Cifrado de extremo a extremo",
       "on": "Por ahora, a una reunión así solo se puede entrar desde un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox. El chat, los archivos y la pizarra están desactivados en ella",
+      "onWithChat": "Por ahora, a una reunión así solo se puede entrar desde un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox. Los archivos y la pizarra están desactivados en ella",
       "unavailable": "Por ahora, solo en un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox",
       "cannot": "Por ahora, el cifrado de extremo a extremo solo funciona en un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox",
       "again": "Intentar de nuevo",
@@ -4540,7 +4542,8 @@
       "title": "Cifrado",
       "on": {
         "title": "El cifrado de extremo a extremo está activado",
-        "text": "La voz, la cámara y la pantalla compartida se cifran en los dispositivos de los participantes. El servidor de Cord las reenvía y no puede descifrarlas."
+        "text": "La voz, la cámara y la pantalla compartida se cifran en los dispositivos de los participantes. El servidor de Cord las reenvía y no puede descifrarlas.",
+        "withChat": "La voz, la cámara, la pantalla compartida y el chat se cifran en los dispositivos de los participantes. El servidor de Cord los reenvía y no puede descifrarlos."
       },
       "asking": "Aún no te han dejado entrar: no oyes a nadie y nadie te oye",
       "askingHeard": "Aún no te han dejado entrar: por ahora no oyes a nadie",
@@ -4560,6 +4563,7 @@
         "title": "El servidor de Cord ve",
         "people": "quién está en la reunión, los nombres y las horas de entrada y salida",
         "name": "el nombre de la reunión",
+        "chat": "el chat: quién escribió y cuándo, y la longitud aproximada del mensaje, pero no el texto",
         "media": "la música y el Cine: qué se reproduce y quién lo puso; los reproduce el servidor",
         "games": "los juegos: jugadas, cartas, palabras y dibujos; la partida la lleva el servidor",
         "traffic": "cuántos datos transmites y cuándo, pero no su contenido"
@@ -4567,6 +4571,7 @@
       "off": {
         "title": "Por ahora, en una reunión así están desactivados",
         "chat": "el chat y los archivos",
+        "files": "los archivos",
         "board": "la pizarra",
         "preview": "la vista previa de la pantalla compartida"
       },
@@ -4647,10 +4652,51 @@
       "title": "Hay que reconectarse",
       "text": "En esta reunión han cambiado demasiados participantes: los nuevos no podrán oírte."
     },
+    "chat": {
+      "changing": "El mensaje no se envió: las claves aún están cambiando. Envíalo de nuevo",
+      "unadmitted": {
+        "one": "El mensaje no se envió: nadie puede leerlo hasta que dejes entrar a {{name}}",
+        "some": "El mensaje no se envió: nadie puede leerlo hasta que dejes entrar a alguna de las personas que esperan"
+      },
+      "empty": {
+        "title": "Solo los participantes ven los mensajes",
+        "text": "El servidor no puede leerlos. Cuando termine la reunión, desaparecerán."
+      },
+      "opening": "Descifrando…",
+      "unreadable_one": "No se pudo leer {{count}} mensaje",
+      "unreadable_many": "No se pudieron leer {{count}} mensajes",
+      "unreadable_other": "No se pudieron leer {{count}} mensajes",
+      "newer": "Este mensaje se ve en la nueva versión de la página",
+      "update": "Actualizar",
+      "gap_one": "{{name}}: no llegó {{count}} mensaje",
+      "gap_many": "{{name}}: no llegaron {{count}} mensajes",
+      "gap_other": "{{name}}: no llegaron {{count}} mensajes",
+      "before": {
+        "code_one": "Antes de que entraras había {{count}} mensaje. Lo ven quienes entraron con la invitación",
+        "code_many": "Antes de que entraras había {{count}} mensajes. Los ven quienes entraron con la invitación",
+        "code_other": "Antes de que entraras había {{count}} mensajes. Los ven quienes entraron con la invitación",
+        "nobody": "No se pueden leer los mensajes anteriores: ahora no hay nadie que tenga las claves"
+      },
+      "earlier": "Mostrar anteriores",
+      "loading": "Cargando…",
+      "retry": "No se pudo cargar. Reintentar",
+      "waiting": {
+        "left": "Alguien salió. Lo enviaremos en cuanto cambien las claves",
+        "keys": "Lo enviaremos en cuanto las claves estén listas",
+        "admit": "Lo enviaremos cuando dejes entrar a {{name}}",
+        "admitSome": "Lo enviaremos cuando dejes entrar a alguna de las personas que esperan",
+        "cancel": "Cancelar"
+      },
+      "files": "Por ahora, los archivos están desactivados en una reunión cifrada"
+    },
     "off": {
       "chat": {
         "title": "Por ahora, el chat está desactivado en una reunión cifrada",
-        "text": "Los mensajes volverán cuando se cifren. Enviarlos ahora sería mostrárselos al servidor."
+        "text": "Los mensajes volverán cuando se cifren. Enviarlos ahora sería mostrárselos al servidor.",
+        "none": {
+          "title": "En esta reunión no hay chat",
+          "text": "Lo hay en las nuevas reuniones cifradas."
+        }
       },
       "board": "Aún no disponible en una reunión cifrada"
     },

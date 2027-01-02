@@ -2445,6 +2445,7 @@
       "knockMany_other": "{{name}} and {{count}} more ask to join",
       "admit": "Admit",
       "deny": "Deny",
+      "message": "New message",
       "mention": "{{name}} mentioned you",
       "join": "{{name}} joined",
       "joinMany_one": "{{name}} and {{count}} more joined",
@@ -2968,6 +2969,7 @@
     "encryption": {
       "label": "End-to-end encryption",
       "on": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Chat, files and the whiteboard are off in it",
+      "onWithChat": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Files and the whiteboard are off in it",
       "unavailable": "For now, only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "cannot": "For now, end-to-end encryption works only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "again": "Try again",
@@ -4496,7 +4498,8 @@
       "title": "Encryption",
       "on": {
         "title": "End-to-end encryption is on",
-        "text": "Voice, camera, and screen share are encrypted on the participants' devices. The Cord server passes them along and can't decrypt them."
+        "text": "Voice, camera, and screen share are encrypted on the participants' devices. The Cord server passes them along and can't decrypt them.",
+        "withChat": "Voice, camera, screen share, and chat are encrypted on the participants' devices. The Cord server passes them along and can't decrypt them."
       },
       "asking": "You haven't been let in yet: you can't hear anyone, and no one can hear you",
       "askingHeard": "You haven't been let in yet: you can't hear anyone for now",
@@ -4516,6 +4519,7 @@
         "title": "The Cord server can see",
         "people": "who's in the meeting, names, and when people join and leave",
         "name": "the name of the meeting",
+        "chat": "chat: who wrote and when, and roughly how long the message is — but not the text",
         "media": "music and Cinema: what's playing and who started it — the server plays them",
         "games": "games: moves, cards, words, and drawings — the server runs the game",
         "traffic": "how much data you send and when — but not what it contains"
@@ -4523,6 +4527,7 @@
       "off": {
         "title": "Turned off in this kind of meeting for now",
         "chat": "chat and files",
+        "files": "files",
         "board": "whiteboard",
         "preview": "screen share preview"
       },
@@ -4603,10 +4608,48 @@
       "title": "You need to reconnect",
       "text": "Too many participants have come and gone during this meeting: new ones won't be able to hear you."
     },
+    "chat": {
+      "changing": "Message not sent: the keys are still changing. Send it again",
+      "unadmitted": {
+        "one": "Message not sent: nobody can read it until you let in {{name}}",
+        "some": "Message not sent: nobody can read it until you let in someone who's waiting"
+      },
+      "empty": {
+        "title": "Only participants can see messages",
+        "text": "The server can't read them. They disappear when the meeting ends."
+      },
+      "opening": "Decrypting…",
+      "unreadable_one": "Couldn't read {{count}} message",
+      "unreadable_other": "Couldn't read {{count}} messages",
+      "newer": "This message shows in the new version of the page",
+      "update": "Refresh",
+      "gap_one": "{{name}}: {{count}} message didn't arrive",
+      "gap_other": "{{name}}: {{count}} messages didn't arrive",
+      "before": {
+        "code_one": "There was {{count}} message here before you joined. People who came by invitation can see it",
+        "code_other": "There were {{count}} messages here before you joined. People who came by invitation can see them",
+        "nobody": "Earlier messages can't be read: nobody who has the keys is here right now"
+      },
+      "earlier": "Show earlier",
+      "loading": "Loading…",
+      "retry": "Couldn't load. Try again",
+      "waiting": {
+        "left": "Someone left. We'll send it as soon as the keys change",
+        "keys": "We'll send it as soon as the keys are ready",
+        "admit": "We'll send it once you let in {{name}}",
+        "admitSome": "We'll send it once you let in someone who's waiting",
+        "cancel": "Cancel"
+      },
+      "files": "Files are off in an encrypted meeting for now"
+    },
     "off": {
       "chat": {
         "title": "Chat is off in an encrypted meeting for now",
-        "text": "Messages will come back once they are encrypted. Sending them now would mean showing them to the server."
+        "text": "Messages will come back once they are encrypted. Sending them now would mean showing them to the server.",
+        "none": {
+          "title": "This meeting has no chat",
+          "text": "New encrypted meetings have it."
+        }
       },
       "board": "Not available in an encrypted meeting yet"
     },

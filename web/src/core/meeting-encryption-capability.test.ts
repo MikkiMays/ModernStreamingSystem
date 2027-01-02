@@ -94,7 +94,7 @@ describe('когда страница проверяет умение', () => {
     expect(caps(one)).toBeUndefined();
     waiting[0]!(OK);
     await settle();
-    expect([one.capability(), caps(one), one.encryptionOffered.get()]).toEqual(['ok', 'e2ee1', mode]);
+    expect([one.capability(), caps(one), one.encryptionOffered.get()]).toEqual(['ok', 'e2ee1 e2ee2', mode]);
     // Ответ сервера приходит снова и снова: проверка уже была.
     one.serverEncryption(mode);
     one.allowEncryption();
@@ -117,7 +117,7 @@ describe('когда страница проверяет умение', () => {
       }
       expect(one.capability()).toBe('checking');
       await settle();
-      expect(caps(one)).toBe('e2ee1');
+      expect(caps(one)).toBe('e2ee1 e2ee2');
     }
   });
 
@@ -133,7 +133,7 @@ describe('когда страница проверяет умение', () => {
         else one.expectEncryption();
       }
       await settle();
-      expect([probes, one.capability(), caps(one)]).toEqual([1, 'ok', 'e2ee1']);
+      expect([probes, one.capability(), caps(one)]).toEqual([1, 'ok', 'e2ee1 e2ee2']);
       expect(one.encryptionOffered.get()).toBe('off');
     },
   );
@@ -190,7 +190,7 @@ describe('чем кончилась проверка', () => {
       expect(probes).toBe(2);
       // Новая проверка — снова та, которую ждёт повтор запроса.
       expect(one.capsSettling()).not.toBe(before);
-      expect([one.capability(), caps(one)]).toEqual(['ok', 'e2ee1']);
+      expect([one.capability(), caps(one)]).toEqual(['ok', 'e2ee1 e2ee2']);
     },
   );
 
@@ -219,7 +219,7 @@ describe('чем кончилась проверка', () => {
     await settle();
     waiting[1]!(OK);
     await settle();
-    expect([probes, one.capability(), caps(one)]).toEqual([4, 'ok', 'e2ee1']);
+    expect([probes, one.capability(), caps(one)]).toEqual([4, 'ok', 'e2ee1 e2ee2']);
     await online();
     expect(probes).toBe(4);
   });
@@ -288,7 +288,7 @@ describe('вход обогнал проверку — настоящим зап
     waiting[0]!(OK);
     await settle();
     expect(await answer).toEqual({ roomId: 'r' });
-    expect(sent).toEqual([undefined, 'e2ee1']);
+    expect(sent).toEqual([undefined, 'e2ee1 e2ee2']);
   });
 
   it('сервер новых шифрованных встреч не предлагает — в идущую по ссылке с секретом впускают с первого нажатия', async () => {
@@ -301,7 +301,7 @@ describe('вход обогнал проверку — настоящим зап
     waiting[0]!(OK);
     await settle();
     expect(await answer).toEqual({ roomId: 'r' });
-    expect(sent).toEqual([undefined, 'e2ee1']);
+    expect(sent).toEqual([undefined, 'e2ee1 e2ee2']);
   });
 
   it('проверка отказала — отказ как есть, без повтора', async () => {
@@ -328,7 +328,7 @@ describe('вход обогнал проверку — настоящим зап
     waiting[0]!(OK);
     await settle();
     expect(await answer).toEqual({ roomId: 'r' });
-    expect(sent).toEqual([undefined, 'e2ee1']);
+    expect(sent).toEqual([undefined, 'e2ee1 e2ee2']);
   });
 });
 

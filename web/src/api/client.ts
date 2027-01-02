@@ -6,6 +6,7 @@ import type {
   Command,
   E2eeCards,
   DurakGame,
+  MessagePage,
   PokerGame,
   Snapshot,
 } from './types';
@@ -331,6 +332,13 @@ export class RoomApi {
   e2eeCards = (ids: readonly string[]) =>
     request<E2eeCards>(
       `${this.base}/e2ee/cards?ids=${ids.map(encodeURIComponent).join(',')}`,
+      {},
+      this.credential,
+    );
+  /** Страница переписки шифрованной встречи, от новых к старым (Р-202). */
+  messages = (before?: string) =>
+    request<MessagePage>(
+      `${this.base}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`,
       {},
       this.credential,
     );

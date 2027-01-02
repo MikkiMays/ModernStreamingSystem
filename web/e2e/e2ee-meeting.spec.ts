@@ -23,9 +23,15 @@ interface Kept {
   __at: Partial<Record<'enter' | 'admit' | 'video' | 'sound', number>>;
 }
 
+/** Даёт ли сервер новым шифрованным встречам чат. */
+let withChat = false;
 test.beforeEach(async ({ request }) => {
-  const { e2ee } = (await (await request.get('/api/v1/capabilities')).json()) as { e2ee?: string };
+  const { e2ee, e2eeChat } = (await (await request.get('/api/v1/capabilities')).json()) as {
+    e2ee?: string;
+    e2eeChat?: boolean;
+  };
   test.skip(!e2ee || e2ee === 'off', 'сервер шифрованных встреч не предлагает');
+  withChat = e2eeChat === true;
 });
 
 /** Человек: своя страница, свой журнал сети. */
@@ -350,8 +356,12 @@ test('шифрованная встреча: ссылка, код, переза�
         await throughLayer(one);
       }
       await anna.page.getByRole('button', { name: 'Чат', exact: true }).click();
-      await expect(anna.page.getByText('Чат в зашифрованной встрече пока выключен')).toBeVisible();
-      await expect(anna.page.getByRole('textbox', { name: 'Сообщение', exact: true })).toHaveCount(0);
+      const field = anna.page.getByRole('textbox', { name: 'Сообщение', exact: true });
+      if (withChat) await expect(field).toBeEnabled();
+      else {
+        await expect(anna.page.getByText('Чат в зашифрованной встрече пока выключен')).toBeVisible();
+        await expect(field).toHaveCount(0);
+      }
       await anna.page.getByRole('button', { name: 'Чат', exact: true }).click();
       const [row] = (await view(anna.page))!.rcp;
       return row!;
@@ -509,6 +519,242 @@ test('шифрованная встреча: ссылка, код, переза�
   }
 });
 
+/** Лента чата; панель открывается, если закрыта. */
+async function chat(page: Page) {
+  const log = page.getByRole('log');
+  if (!(await log.isVisible())) await page.getByRole('button', { name: /^Чат(,|$)/ }).click();
+  await expect(log).toBeVisible();
+  return log;
+}
+const said = async (page: Page, text: string) =>
+  (await chat(page)).locator('.message').filter({ hasText: text });
+/** Сказанное видно каждому — по одному разу. */
+async function everyoneReads(people: Person[], text: string, timeout = 30_000) {
+  for (const { page, name } of people)
+    await expect(await said(page, text), `${name} читает`).toHaveCount(1, { timeout });
+}
+async function write({ page }: Person, text: string) {
+  await chat(page);
+  const field = page.getByRole('textbox', { name: 'Сообщение', exact: true });
+  await field.fill(text);
+  await field.press('Enter');
+}
+/**
+ * Слово нигде, кроме экрана. Ищется и само, и как base64: конверт едет им, и текст, по ошибке не зашифрованный, был бы
+ * виден только так. Слово — латиницей, чтобы в любой кодировке выглядеть одинаково.
+ */
+function traces(places: string[], word: string): number {
+  const inside = [0, 1, 2].map((shift) => {
+    const whole = Buffer.from(`${'\0'.repeat(shift)}${word}`)
+      .toString('base64')
+      .replace(/=+$/, '');
+    // Крайние знаки зависят от соседей.
+    return whole.slice(shift ? shift + 1 : 0, -1);
+  });
+  return places.filter((place) => {
+    const plain = place.replaceAll('-', '+').replaceAll('_', '/');
+    return place.includes(word) || inside.some((code) => plain.includes(code));
+  }).length;
+}
+
+test('чат шифрованной встречи: двое, вошедшая по ссылке, вошедший по коду, уход и перезагрузка', async ({
+  browser,
+}) => {
+  test.skip(!withChat, 'сервер чата шифрованным встречам не даёт');
+  test.setTimeout(240_000);
+  const [anna, boris, vera, gleb] = [
+    await person(browser, 'Анна'),
+    await person(browser, 'Борис'),
+    await person(browser, 'Вера'),
+    await person(browser, 'Глеб'),
+  ];
+  const everyone = [anna, boris, vera, gleb];
+  /** Пришедшее и журнал каждой страницы; ушедшее пишет `outgoing`. */
+  const heard = new Map(everyone.map(({ name }) => [name, [] as string[]]));
+  for (const { page, name } of everyone) {
+    const told = heard.get(name)!;
+    page.on('console', (line) => told.push(`${line.text()} ${JSON.stringify(line.location())}`));
+    page.on('pageerror', (error) => told.push(`${error}`));
+    page.on('websocket', (socket) =>
+      socket.on('framereceived', ({ payload }) =>
+        told.push(typeof payload === 'string' ? payload : payload.toString('latin1')),
+      ),
+    );
+  }
+  // Разные в каждом прогоне и различимые между собой: по ним и ищется след.
+  const run = Math.random().toString(36).slice(2, 8);
+  const words = {
+    ...{ hello: `firstkedr${run}`, answer: `secondkedr${run}`, late: `thirdkedr${run}` },
+    ...{ door: `fourthkedr${run}`, reply: `fifthkedr${run}` },
+    ...{ guest: `sixthkedr${run}`, after: `seventhkedr${run}` },
+    ...{
+      long: `eighthkedr${run}`,
+      longer: `ninthkedr${run}`,
+      fresh: `tenthkedr${run}`,
+      mine: `lastkedr${run}`,
+    },
+  };
+  const phrase = (word: keyof typeof words) => `Слово ${words[word]} для всех`;
+  const [hello, answer, late] = [phrase('hello'), phrase('answer'), phrase('late')];
+  const [door, reply, guest, after] = [phrase('door'), phrase('reply'), phrase('guest'), phrase('after')];
+  const unread = /Не удалось прочитать|Расшифровываем|не дошло/;
+  try {
+    const { link, code } = await test.step('1. двое пишут друг другу', async () => {
+      await create(anna, true);
+      const link = await invitation(anna.page);
+      const code = (
+        await anna.page.getByRole('button', { name: 'Код встречи', exact: true }).innerText()
+      ).trim();
+      await expect((await chat(anna.page)).getByText('Сообщения видят только участники')).toBeVisible();
+      await boris.page.goto(link);
+      await enter(boris);
+      await connected(boris.page);
+      await expect.poll(async () => (await view(anna.page))?.rcp.length, { timeout: 30_000 }).toBe(1);
+      await write(anna, hello);
+      // Панель у Бориса закрыта — о сообщении говорит кружок на кнопке.
+      await expect(boris.page.getByRole('button', { name: 'Чат, 1 непрочитанное' })).toBeVisible();
+      await everyoneReads([anna, boris], hello);
+      await write(boris, answer);
+      await everyoneReads([anna, boris], answer);
+      await expect(boris.page.getByRole('textbox', { name: 'Сообщение', exact: true })).toHaveValue('');
+      await expect(boris.page.locator('.message.own')).toHaveText([new RegExp(answer)]);
+      await expect((await said(anna.page, answer)).getByText('Борис')).toBeVisible();
+      return { link, code };
+    });
+
+    await test.step('2. вошла по ссылке позже: сказанное до неё читает', async () => {
+      await vera.page.goto(link);
+      await enter(vera);
+      await connected(vera.page);
+      await everyoneReads([vera], hello);
+      await everyoneReads([vera], answer);
+      await write(vera, late);
+      await everyoneReads([anna, boris, vera], late);
+    });
+
+    await test.step('3. вошёл по коду: сколько сказано — видно, что сказано — нет', async () => {
+      await gleb.page.goto('/');
+      await gleb.page.getByLabel('Код встречи или ссылка').fill(code.replaceAll('-', ''));
+      await gleb.page.getByRole('button', { name: 'Присоединиться', exact: true }).click();
+      await enter(gleb);
+      await connected(gleb.page);
+      const log = await chat(gleb.page);
+      // Пока не впустили, писать некому: сообщение только ждало бы.
+      await expect(gleb.page.getByRole('textbox', { name: 'Сообщение', exact: true })).toBeDisabled();
+      await expect(gleb.page.locator('.chat-waiting')).toHaveText('Ждём, пока вас впустят');
+      // Он ждёт за дверью, а внутри говорят: его устройство этого не прочтёт никогда, и для него это — до входа.
+      await write(anna, door);
+      await write(boris, reply);
+      for (const text of [door, reply]) await everyoneReads([anna, boris, vera], text);
+      await admit(anna.page, gleb.name);
+      const before = log.getByText('До вашего входа здесь было 5 сообщений.');
+      await expect(before).toBeVisible({ timeout: 30_000 });
+      await expect(log.getByText(unread)).toHaveCount(0);
+      // Впустили — поле открылось, и сказанное в тот же миг читают все.
+      await write(gleb, guest);
+      await everyoneReads(everyone, guest);
+      await expect(log.locator('.message')).toHaveCount(1);
+      await expect(before).toBeVisible();
+      // Кто вошёл по коду, в чате помечен, как и в списке людей.
+      await expect((await said(anna.page, guest)).getByRole('img', { name: /без проверки/i })).toBeVisible();
+      await expect((await said(anna.page, late)).getByRole('img')).toHaveCount(0);
+    });
+
+    await test.step('4. ушла, и сразу сообщение: дошло до оставшихся', async () => {
+      await chat(anna.page);
+      await anna.page.getByRole('textbox', { name: 'Сообщение', exact: true }).fill(after);
+      await vera.page.getByRole('button', { name: 'Выйти из встречи' }).click();
+      const pressed = Date.now();
+      await anna.page.getByRole('textbox', { name: 'Сообщение', exact: true }).press('Enter');
+      await everyoneReads([anna, boris, gleb], after, 45_000);
+      test.info().annotations.push({
+        type: 'замер',
+        description: `сообщение сразу после ухода: у всех через ${Date.now() - pressed} мс`,
+      });
+    });
+
+    await test.step('5. перезагрузили страницу: разговор на месте, и своё — справа', async () => {
+      const whole = [hello, answer, late, door, reply, guest, after];
+      for (const [one, own] of [
+        [boris, [answer, reply]],
+        [anna, [hello, door, after]],
+      ] as const) {
+        await one.page.reload();
+        await connected(one.page);
+        for (const text of whole) await everyoneReads([one], text);
+        const log = await chat(one.page);
+        await expect(log.locator('.message.own .message-body')).toHaveText(
+          own.map((text) => new RegExp(text)),
+        );
+        await expect(log.getByText(unread)).toHaveCount(0);
+      }
+      // С тех пор, как вошедшего по коду впустили, прошло больше, чем ждут ключа: число то же, пропавших нет.
+      const log = await chat(gleb.page);
+      await expect(log.getByText('До вашего входа здесь было 5 сообщений.')).toBeVisible();
+      await expect(log.getByText(unread)).toHaveCount(0);
+      await expect(log.locator('.message')).toHaveCount(2);
+    });
+
+    await test.step('6. место в ленте: внизу — за новым, выше — там же, своё сообщение — снова внизу', async () => {
+      const log = await chat(anna.page);
+      const shown = (word: string) => log.locator('.message').filter({ hasText: word });
+      const toEnd = (why: string) =>
+        expect
+          .poll(() => log.evaluate((it) => it.scrollHeight - it.clientHeight - it.scrollTop), why)
+          .toBeLessThan(2);
+      /** Верх сообщения от верхнего края ленты. */
+      const placeOf = (word: string) =>
+        shown(word).evaluate(
+          (row) => row.getBoundingClientRect().top - row.closest('[role=log]')!.getBoundingClientRect().top,
+        );
+      const heightOf = (word: string) => shown(word).evaluate((row) => row.getBoundingClientRect().height);
+      // Сообщений мало, но каждое выше ленты: ядро берёт от участника двадцать в минуту.
+      const tall = ' Это сообщение длиннее, чем помещается в ленте за один раз.'.repeat(30);
+      for (const word of [words.long, words.longer]) {
+        await write(boris, word + tall);
+        await expect(shown(word)).toHaveCount(1, { timeout: 30_000 });
+        await toEnd('внизу человек видит новое');
+      }
+
+      // Анна читает второе длинное: над лентой и под ней есть ещё.
+      const hidden = 40;
+      await log.evaluate((it, by) => void (it.scrollTop += by), (await placeOf(words.longer)) + hidden);
+      await expect.poll(() => placeOf(words.longer)).toBeCloseTo(-hidden, 0);
+      const before = await placeOf(words.longer);
+      const moved = async () => Math.abs((await placeOf(words.longer)) - before);
+      await write(boris, words.fresh);
+      await expect(shown(words.fresh)).toHaveCount(1, { timeout: 30_000 });
+      await expect.poll(moved, 'пришло новое').toBeLessThanOrEqual(2);
+      // Панель сузили — всё над этим местом стало выше, а читают по-прежнему его.
+      const above = await heightOf(words.long);
+      await anna.page.getByRole('separator', { name: 'Ширина боковой панели' }).press('Home');
+      await expect.poll(() => heightOf(words.long)).toBeGreaterThan(above + 40);
+      await expect.poll(moved, 'строки выше выросли').toBeLessThanOrEqual(2);
+
+      await write(anna, words.mine);
+      await expect(shown(words.mine)).toHaveCount(1, { timeout: 30_000 });
+      await toEnd('своё сообщение человек видит');
+    });
+
+    await test.step('7. слов нет ни в запросах, ни в кадрах, ни в журнале, ни в хранилище', async () => {
+      for (const { name, page, sent } of everyone) {
+        const stored = await page.evaluate(() =>
+          JSON.stringify([{ ...localStorage }, { ...sessionStorage }]),
+        );
+        const places = [...sent, ...heard.get(name)!, stored];
+        expect.soft(places.length, name).toBeGreaterThan(10);
+        for (const word of Object.values(words))
+          expect.soft(traces(places, word), `${name}: ${word}`).toBe(0);
+      }
+      // Искать поиск умеет: то же слово в конверте без шифра он бы нашёл.
+      const bare = ['', 'a', 'ab'].map((lead) => Buffer.from(`${lead}${hello}`).toString('base64url'));
+      expect(traces(bare, words.hello)).toBe(3);
+    });
+  } finally {
+    await leave(everyone.map(({ context }) => context));
+  }
+});
+
 test('шифрованная встреча: Chromium и Firefox вместе', async ({ browser, browserName, playwright }) => {
   test.skip(browserName !== 'firefox', 'второй движок запускает сам сценарий');
   test.setTimeout(120_000);
@@ -555,7 +801,7 @@ test('открытая встреча: ссылка с секретом внут
         (request) => request.method() === 'POST' && /\/api\/v1\/rooms$/.test(request.url()),
       );
       await create(host, false);
-      expect((await creation).headers()['x-cord-caps']).toBe('e2ee1');
+      expect((await creation).headers()['x-cord-caps']).toBe('e2ee1 e2ee2');
       expect((await creation).postDataJSON()).toHaveProperty('e2ee', false);
     });
     await turnOn(host.page);
@@ -584,6 +830,10 @@ test('открытая встреча: ссылка с секретом внут
       for (const one of [host, guest]) {
         const { page } = one;
         await glueIs(false, one);
+        // Чат шифрованной встречи — отдельная часть: открытая за ней не ходит и с открытой панелью.
+        await page.getByRole('button', { name: 'Чат', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Прикрепить файл' })).toBeVisible();
+        expect(one.sent.filter((said) => said.includes('SealedChat')).length, one.name).toBe(0);
         expect(await page.evaluate(() => '__cordE2ee' in window)).toBe(false);
         await expect(page.locator('.encryption-mark')).toHaveCount(0);
       }

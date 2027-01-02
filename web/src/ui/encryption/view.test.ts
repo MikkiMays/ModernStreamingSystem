@@ -10,6 +10,7 @@ import {
   nameOf,
   panelOf,
   tileNote,
+  unadmitted,
   unkeyed,
   unverified,
   waits,
@@ -710,4 +711,20 @@ describe('имена (e2ee-ui §7)', () => {
     for (const name of ['Аня', 'أحمد', 'דנה', '李雷', '🦊', 'O’Брайен', 'नेहा'])
       expect(nameOf(state(), nothing, 'anna', name).name).toBe(name);
   });
+});
+
+it('кого впустить, чтобы сообщение было кому прочитать: просящихся, пока моего ключа нет ни у кого и ссылки у меня нет', () => {
+  const peers = { ann: linked('Аня'), gleb: byCode('Глеб') };
+  const view = { rcp: [], ask: ['gleb'], tiles: tilesOf({ gleb: 'waiting' }) };
+  const names = (more: Parameters<typeof state>[0] = {}) =>
+    unadmitted(state({ hasLink: false, peers, view, ...more }));
+  expect(names()).toEqual(['Глеб']);
+  // Сообщение их не ждёт: прочтут потом по моему ответу — или ключ уже есть у другого.
+  expect(names({ hasLink: true })).toEqual([]);
+  expect(names({ view: { ...view, rcp: ['ann'] } })).toEqual([]);
+  // Меня самого ещё не впустили: вошедшего раньше впускать не мне, вошедшего позже — мне.
+  const waiting = { view: { ...view, ask: ['ann', 'gleb'], overall: 'waiting' as const } };
+  expect(names({ ...waiting, elders: new Set(['ann']) })).toEqual(['Глеб']);
+  // Модуль не работает — и впускать не предлагают.
+  expect(names({ phase: 'rejoining' })).toEqual([]);
 });

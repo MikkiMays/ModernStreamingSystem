@@ -2473,6 +2473,7 @@
       "knockMany_other": "{{name}} et {{count}} autres demandent à rejoindre",
       "admit": "Admettre",
       "deny": "Refuser",
+      "message": "Nouveau message",
       "mention": "{{name}} vous a mentionné",
       "join": "{{name}} a rejoint la réunion",
       "joinMany_one": "{{name}} et {{count}} autre ont rejoint la réunion",
@@ -3000,6 +3001,7 @@
     "encryption": {
       "label": "Chiffrement de bout en bout",
       "on": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Le chat, les fichiers et le tableau blanc y sont désactivés",
+      "onWithChat": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Les fichiers et le tableau blanc y sont désactivés",
       "unavailable": "Pour l'instant, uniquement sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "cannot": "Pour l'instant, le chiffrement de bout en bout ne fonctionne que sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "again": "Réessayer",
@@ -4540,7 +4542,8 @@
       "title": "Chiffrement",
       "on": {
         "title": "Le chiffrement de bout en bout est activé",
-        "text": "La voix, la caméra et le partage d'écran sont chiffrés sur les appareils des participants. Le serveur Cord les relaie et ne peut pas les déchiffrer."
+        "text": "La voix, la caméra et le partage d'écran sont chiffrés sur les appareils des participants. Le serveur Cord les relaie et ne peut pas les déchiffrer.",
+        "withChat": "La voix, la caméra, le partage d'écran et le chat sont chiffrés sur les appareils des participants. Le serveur Cord les relaie et ne peut pas les déchiffrer."
       },
       "asking": "On ne vous a pas encore fait entrer : vous n'entendez personne et personne ne vous entend",
       "askingHeard": "On ne vous a pas encore fait entrer : vous n'entendez personne pour l'instant",
@@ -4560,6 +4563,7 @@
         "title": "Le serveur Cord voit",
         "people": "qui est dans la réunion, les noms, les heures d'entrée et de sortie",
         "name": "le nom de la réunion",
+        "chat": "le chat : qui a écrit et quand, et la longueur approximative du message — mais pas le texte",
         "media": "la musique et le Cinéma : ce qui est lu et qui l'a lancé — c'est le serveur qui les lit",
         "games": "les jeux : coups, cartes, mots et dessins — c'est le serveur qui mène la partie",
         "traffic": "la quantité de données que vous transmettez et quand — mais pas leur contenu"
@@ -4567,6 +4571,7 @@
       "off": {
         "title": "Désactivés pour l'instant dans ce type de réunion",
         "chat": "le chat et les fichiers",
+        "files": "les fichiers",
         "board": "le tableau blanc",
         "preview": "l'aperçu du partage d'écran"
       },
@@ -4647,10 +4652,51 @@
       "title": "Il faut se reconnecter",
       "text": "Trop de participants se sont succédé pendant cette réunion : les nouveaux ne pourront pas vous entendre."
     },
+    "chat": {
+      "changing": "Le message n'a pas été envoyé : les clés sont encore en cours de changement. Renvoyez-le",
+      "unadmitted": {
+        "one": "Le message n'a pas été envoyé : personne ne peut le lire tant que vous ne faites pas entrer {{name}}",
+        "some": "Le message n'a pas été envoyé : personne ne peut le lire tant que vous ne faites pas entrer l'une des personnes qui attendent"
+      },
+      "empty": {
+        "title": "Seuls les participants voient les messages",
+        "text": "Le serveur ne peut pas les lire. Ils disparaîtront à la fin de la réunion."
+      },
+      "opening": "Déchiffrement…",
+      "unreadable_one": "{{count}} message n'a pas pu être lu",
+      "unreadable_many": "{{count}} messages n'ont pas pu être lus",
+      "unreadable_other": "{{count}} messages n'ont pas pu être lus",
+      "newer": "Ce message est visible dans la nouvelle version de la page",
+      "update": "Actualiser",
+      "gap_one": "{{name}} : {{count}} message n'est pas arrivé",
+      "gap_many": "{{name}} : {{count}} messages ne sont pas arrivés",
+      "gap_other": "{{name}} : {{count}} messages ne sont pas arrivés",
+      "before": {
+        "code_one": "Avant votre arrivée, il y avait ici {{count}} message. Ceux qui sont venus par invitation le voient",
+        "code_many": "Avant votre arrivée, il y avait ici {{count}} messages. Ceux qui sont venus par invitation les voient",
+        "code_other": "Avant votre arrivée, il y avait ici {{count}} messages. Ceux qui sont venus par invitation les voient",
+        "nobody": "Impossible de lire les messages précédents : personne ici n'a les clés pour le moment"
+      },
+      "earlier": "Afficher les précédents",
+      "loading": "Chargement…",
+      "retry": "Échec du chargement. Réessayer",
+      "waiting": {
+        "left": "Quelqu'un est parti. Nous l'enverrons dès que les clés auront changé",
+        "keys": "Nous l'enverrons dès que les clés seront prêtes",
+        "admit": "Nous l'enverrons dès que vous ferez entrer {{name}}",
+        "admitSome": "Nous l'enverrons dès que vous ferez entrer l'une des personnes qui attendent",
+        "cancel": "Annuler"
+      },
+      "files": "Les fichiers sont désactivés pour l'instant dans une réunion chiffrée"
+    },
     "off": {
       "chat": {
         "title": "Le chat est désactivé pour l'instant dans une réunion chiffrée",
-        "text": "Les messages reviendront quand ils seront chiffrés. Les envoyer maintenant reviendrait à les montrer au serveur."
+        "text": "Les messages reviendront quand ils seront chiffrés. Les envoyer maintenant reviendrait à les montrer au serveur.",
+        "none": {
+          "title": "Il n'y a pas de chat dans cette réunion",
+          "text": "Il existe dans les nouvelles réunions chiffrées."
+        }
       },
       "board": "Pas encore disponible dans une réunion chiffrée"
     },

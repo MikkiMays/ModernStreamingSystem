@@ -2,7 +2,7 @@ import { DoorClosed, EyeOff, KeyRound, RefreshCw, ShieldQuestionMark, type Lucid
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EncryptionState } from '../../core/meeting-encryption';
-import { shownName } from '../../core/peer-names';
+import { shownName } from '../../core/participant-name';
 import type { Translate } from '../../i18n';
 import type { Moments } from './desk';
 import { useEncryption, type Sealed } from './use-encryption';
@@ -81,9 +81,13 @@ export function TileReason({ meeting, id }: { meeting: Sealed; id: string }) {
 
 /** «Без проверки» после имени — исключение среди проверенных: где не проверен никто, об этом говорит шапка. */
 export function UnverifiedSign({ meeting, id }: { meeting: Sealed; id: string }) {
-  const { t } = useTranslation();
   const encryption = useEncryption(meeting);
-  if (!encryption || !unverified(encryption.state, id)) return null;
+  return encryption && unverified(encryption.state, id) ? <UnverifiedMark /> : null;
+}
+
+/** Сам знак — там, где о проверке уже спросили. */
+export function UnverifiedMark() {
+  const { t } = useTranslation();
   const label = t(($) => $.encryption.trust.uncheckedLabel);
   return (
     <span className="unverified-sign" role="img" aria-label={label} title={label}>

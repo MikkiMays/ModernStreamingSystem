@@ -3,6 +3,7 @@ import type { Member, View } from '../state';
 import type { Cards } from './cards';
 import { toHex } from './hex';
 import type { Identity } from './identity';
+import type { By } from './ports';
 
 /** Ушедших авторов помнится не больше: карточку забытого ядро отдаст ещё раз. */
 export const AUTHORS_MAX = 512;
@@ -26,7 +27,7 @@ export class Authors {
   private readonly me: Member;
   /** От давно не нужных к недавним. */
   private readonly past = new Map<Member, Card>();
-  /** `helloId` каждой карточки, под которой строку здесь знали, — до конца сеанса: другой у неё не бывает. */
+  /** `helloId` карточки, под которой строку здесь узнали, — до конца сеанса: другой у неё не бывает. */
   private readonly hellos = new Map<Member, string>();
   private readonly vouched = new Set<Member>();
   /** Когда строка впервые стала моим получателем. Не меняется и не забывается. */
@@ -36,13 +37,18 @@ export class Authors {
   /** Кто был внутри, когда смотрели в последний раз, — и в первый, когда хоть кто-то был. */
   private inner: Around['tiles'] = [];
   private first: Around['tiles'] = [];
+  /** Кто был моим получателем, когда смотрели в последний раз. */
+  private peers: ReadonlySet<Member> = new Set();
   private readonly claims = new Map<Member, number>();
 
   constructor(
     private readonly identity: Identity,
     private readonly cards: Cards,
     private readonly around: () => Around,
-    /** Впущен ещё один — или кого-то внутри больше нет. Зовётся посреди чужого дела: ответить можно только позже. */
+    /**
+     * Ещё один стал моим получателем, впервые или снова, — или кого-то внутри больше нет. Зовётся посреди чужого дела:
+     * ответить можно только позже.
+     */
     private readonly on: { admitted: (member: Member) => void; left: (member: Member) => void },
     private readonly count: (metric: string) => void,
   ) {
@@ -58,11 +64,23 @@ export class Authors {
     return past ?? null;
   }
 
-  /** Доказательство ссылки в карточке автора проверено этим устройством. */
-  linked(member: Member): boolean {
-    if (member === this.me) return this.identity.linkProofKey !== null;
-    const card = this.card(member);
-    return card !== null && this.cards.proves(card);
+  /** Кого называет сама карточка: имя и то, проверено ли этим устройством её доказательство ссылки. */
+  named(card: Card): By {
+    const linked =
+      card === this.identity.card ? this.identity.linkProofKey !== null : this.cards.proves(card);
+    return { hello: toHex(card.helloId), name: card.name, linked };
+  }
+
+  /**
+   * Одна строка — одна карточка, от кого бы устройство ни узнало её первой: от участника или из истории. Иначе сказанное
+   * одним человеком перешло бы к другому. `false` — строку здесь знают под другой.
+   */
+  recognise(member: Member, card: Card): boolean {
+    const hello = toHex(card.helloId);
+    const known = this.hellos.get(member);
+    if (known === undefined) this.hellos.set(member, hello);
+    else if (known !== hello) this.count('card_conflict');
+    return known === undefined || known === hello;
   }
 
   /** Карточка строки сейчас будет откреплена. */
@@ -77,13 +95,8 @@ export class Authors {
   async admit(member: Member, bytes: Uint8Array): Promise<boolean> {
     if (this.card(member)) return true;
     const card = await this.cards.read(member, bytes);
-    if (!card) return false;
-    const known = this.hellos.get(member);
-    if (known !== undefined && known !== toHex(card.helloId)) {
-      this.count('card_conflict');
-      return false;
-    }
-    // Пока проверялась подпись, строка могла и сама закрепиться у сеанса: её карточка идёт первой.
+    // Пока проверялась подпись, строка могла и сама закрепиться у сеанса.
+    if (!card || !this.recognise(member, card)) return false;
     renew(this.past, member, card);
     return true;
   }
@@ -96,10 +109,11 @@ export class Authors {
     const were = this.inner;
     this.inner = tiles;
     if (!this.first.length) this.first = tiles;
+    const before = this.peers;
+    this.peers = new Set(rcp);
     for (const member of rcp) {
-      if (this.since.has(member)) continue;
-      this.since.set(member, ++this.clock);
-      this.on.admitted(member);
+      if (!this.since.has(member)) this.since.set(member, ++this.clock);
+      if (!before.has(member)) this.on.admitted(member);
     }
     if (tiles === were) return;
     const inner = new Set(tiles.map(({ member }) => member));

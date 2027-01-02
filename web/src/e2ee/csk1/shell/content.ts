@@ -49,6 +49,8 @@ const NOBODY: ReadonlySet<string> = new Set();
  */
 export class ContentKeys {
   private readonly books = new Map<Member, Book>();
+  /** Первое поколение, которое автор с этой карточкой мне дал. Переживает и сам отрезок. */
+  private readonly first = new Map<Member, { hello: string; g: number }>();
   private count = 0;
   private clock = 0;
   private closed = false;
@@ -64,7 +66,10 @@ export class ContentKeys {
     { room, sender, g, run, cc }: Pick<Generation, 'room' | 'sender' | 'g' | 'run' | 'cc'>,
   ): boolean {
     if (this.closed) return false;
-    const book = this.book(author, toHex(sender));
+    const hello = toHex(sender);
+    const first = this.first.get(author);
+    if (first?.hello !== hello || g < first.g) this.first.set(author, { hello, g });
+    const book = this.book(author, hello);
     const same = book.segments.findLast((it) => it.run === run);
     if (same && g <= same.until) return false;
     const start = same ? same.e : run;
@@ -108,6 +113,15 @@ export class ContentKeys {
     return this.find(author, hello, g) !== null;
   }
 
+  /**
+   * Старше ли ключ поколения всего, что автор с этой карточкой мне дал. Раздавать прошлое отправитель не станет (§9.2), и от
+   * него самого такого ключа уже не будет. `false` — и тогда, когда он ещё ничего не дал.
+   */
+  precedes(author: Member, hello: string, g: number): boolean {
+    const first = this.first.get(author);
+    return first?.hello === hello && g < first.g;
+  }
+
   /** `CK[g]` автора с этой карточкой; `null` — ключа нет. Затирает его вызывающий. */
   async chatKey(author: Member, hello: string, g: number): Promise<Bytes | null> {
     const known = this.find(author, hello, g);
@@ -133,6 +147,7 @@ export class ContentKeys {
     this.closed = true;
     for (const { segments } of this.books.values()) segments.forEach(wipeLinks);
     this.books.clear();
+    this.first.clear();
     this.count = 0;
   }
 

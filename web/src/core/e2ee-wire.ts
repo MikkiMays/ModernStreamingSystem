@@ -1,4 +1,4 @@
-import type { Ack, Command, Snapshot } from '../api/types';
+import type { Ack, Command, Message, MessagePage, Snapshot } from '../api/types';
 
 /**
  * Что канал встречи отдаёт связке шифрования и чем та говорит с ядром (Р-192). Только типы: сама связка живёт в
@@ -22,7 +22,11 @@ export type WireSignal =
   | { type: 'snapshot'; snapshot: Snapshot }
   /** Событие `e2ee.card`: у строки появилась карточка. */
   | { type: 'card'; member: string; data: string }
-  | { type: 'packet'; packet: E2eePacket };
+  | { type: 'packet'; packet: E2eePacket }
+  /** Сообщение чата, `text` — конверт. `live` — сказано сейчас, а не досказано после обрыва. */
+  | { type: 'message'; message: Message; live: boolean }
+  /** Переписка целиком, от старых к новым, — из снимка ядра, которое страниц ещё не знает (Р-202). */
+  | { type: 'history'; messages: readonly Message[] };
 
 export interface SendOptions {
   /** Ответ придёт только сокетом: мимо него команда не уходит, и без него она — сбой связи (Р-198). */
@@ -37,6 +41,8 @@ export interface Wire {
   send(command: Command, options?: SendOptions): Promise<Ack>;
   /** Карточки названных строк (не больше 64 за вызов), как отдало ядро. */
   cards(members: readonly string[]): Promise<{ member: string; card: string }[]>;
+  /** Страница переписки, от новых к старым; `before` — указатель `older` прежней, без него — самые новые. */
+  messages(before?: string): Promise<MessagePage>;
   /** Снимок, прочитанный запросом, начатым не раньше вызова; `null` — прочесть не вышло. */
   reread(): Promise<Snapshot | null>;
   /**

@@ -25,7 +25,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { desktopCaptureAudio, desktopPicker, selectCaptureSource } from '../core/desktop-capture';
 import type { Meeting } from '../core/meeting';
-import { encrypted } from '../core/meeting-encryption';
+import { encrypted, withChat } from '../core/meeting-encryption';
 import { humans } from '../core/people';
 import { CapturePicker, type CaptureChoice } from './CapturePicker';
 import { deviceCapture } from '../media/capture';
@@ -136,8 +136,9 @@ export function CallDock({
   const leading = coarse || pip.available || pip.active;
   /** Непрочитанные в чате (R87) — кружком на кнопке чата, на телефоне — на «ещё». */
   const count = useStore(meeting.unread);
-  // Чат в зашифрованной встрече пока выключен: звать туда не с чем.
-  const unread = encrypted(meeting.admission) ? 0 : count;
+  // В зашифрованной встрече без чата звать туда не с чем.
+  const sealed = encrypted(meeting.admission);
+  const unread = sealed && !withChat(meeting.admission) ? 0 : count;
   /*
     Показ экрана. В клиенте на Electron источник выбирают в нашем окне (E01-B2): выбор уходит
     оболочке запросом с ответом, и только потом `getDisplayMedia` — оболочка отдаст ровно его.
@@ -332,7 +333,7 @@ export function CallDock({
                     shortcut={unread > 0 ? unreadText(unread) : undefined}
                     onClick={() => togglePanel('chat')}
                   >
-                    {t(($) => $.dock.chatAndFiles)}
+                    {sealed ? t(($) => $.dock.chat) : t(($) => $.dock.chatAndFiles)}
                   </MenuItem>
                   <MenuItem icon={<Users />} shortcut={String(people)} onClick={() => togglePanel('people')}>
                     {t(($) => $.dock.people)}

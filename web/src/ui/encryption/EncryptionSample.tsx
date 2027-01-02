@@ -337,7 +337,14 @@ function SampleNotices({ state, moments = later() }: { state: EncryptionState; m
 function SamplePanel({ shot, title, state }: { shot: string; title: string; state: EncryptionState }) {
   return (
     <Frame title={title} shot={shot} popover>
-      <EncryptionPanel state={state} moments={later()} people={PEOPLE} onAdmit={nothing} onPeople={nothing} />
+      <EncryptionPanel
+        chat
+        state={state}
+        moments={later()}
+        people={PEOPLE}
+        onAdmit={nothing}
+        onPeople={nothing}
+      />
     </Frame>
   );
 }

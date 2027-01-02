@@ -27,7 +27,11 @@ export type NotifyEvent =
    * сервер: карточку ждущий пришлёт, только когда его впустят, а решать надо сейчас (Р-199).
    */
   | { kind: 'knock'; name: string; participantId: string; waiting: number; told?: boolean }
-  | { kind: 'message'; name: string; text: string }
+  /**
+   * `text: null` — встреча зашифрована: её слова в уведомление не выходят. `unverified` — автор вошёл по коду, и в чате
+   * рядом с его именем стоит знак.
+   */
+  | { kind: 'message'; name: string; text: string | null; unverified?: boolean }
   /** Вошли — именами, склеенными за окно {@link JOIN_WINDOW_MS}; функцию спросят, когда окно закроется. */
   | { kind: 'join'; names: string[] | (() => string[]) };
 
@@ -118,9 +122,10 @@ export function decideNotification(
     }
     case 'message': {
       if (watching && context.chatOpen) return null;
-      const personal = mentions(event.text, context.selfName);
+      const personal = event.text !== null && mentions(event.text, context.selfName);
       if (watching && !personal) return null;
-      const body = clip(event.text, MESSAGE_MAX);
+      const said = event.text === null ? t(($) => $.desktop.notify.message) : clip(event.text, MESSAGE_MAX);
+      const body = event.unverified ? `${said} · ${t(($) => $.encryption.trust.uncheckedLabel)}` : said;
       return personal
         ? note(
             t(($) => $.desktop.notify.mention, { name: event.name }),

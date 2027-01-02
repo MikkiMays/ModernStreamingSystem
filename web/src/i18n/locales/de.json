@@ -2445,6 +2445,7 @@
       "knockMany_other": "{{name}} und {{count}} weitere möchten beitreten",
       "admit": "Einlassen",
       "deny": "Ablehnen",
+      "message": "Neue Nachricht",
       "mention": "{{name}} erwähnt dich",
       "join": "{{name}} ist beigetreten",
       "joinMany_one": "{{name}} und {{count}} weitere sind beigetreten",
@@ -2968,6 +2969,7 @@
     "encryption": {
       "label": "Ende-zu-Ende-Verschlüsselung",
       "on": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Chat, Dateien und Whiteboard sind darin ausgeschaltet",
+      "onWithChat": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Dateien und Whiteboard sind darin ausgeschaltet",
       "unavailable": "Vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "cannot": "Ende-zu-Ende-Verschlüsselung funktioniert vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "again": "Noch einmal versuchen",
@@ -4496,7 +4498,8 @@
       "title": "Verschlüsselung",
       "on": {
         "title": "Ende-zu-Ende-Verschlüsselung ist eingeschaltet",
-        "text": "Sprache, Kamera und Bildschirmfreigabe werden auf den Geräten der Teilnehmer verschlüsselt. Der Cord-Server leitet sie weiter und kann sie nicht entschlüsseln."
+        "text": "Sprache, Kamera und Bildschirmfreigabe werden auf den Geräten der Teilnehmer verschlüsselt. Der Cord-Server leitet sie weiter und kann sie nicht entschlüsseln.",
+        "withChat": "Sprache, Kamera, Bildschirmfreigabe und Chat werden auf den Geräten der Teilnehmer verschlüsselt. Der Cord-Server leitet sie weiter und kann sie nicht entschlüsseln."
       },
       "asking": "Du wurdest noch nicht hereingelassen: Du hörst niemanden, und niemand hört dich",
       "askingHeard": "Du wurdest noch nicht hereingelassen: Du hörst vorerst niemanden",
@@ -4516,6 +4519,7 @@
         "title": "Der Cord-Server sieht",
         "people": "wer im Meeting ist, Namen, Zeiten von Beitritt und Verlassen",
         "name": "den Namen des Meetings",
+        "chat": "Chat: wer wann geschrieben hat und wie lang die Nachricht ungefähr ist – aber nicht den Text",
         "media": "Musik und Kino: was läuft und wer es gestartet hat – der Server spielt sie ab",
         "games": "Spiele: Züge, Karten, Wörter und Zeichnungen – der Server leitet das Spiel",
         "traffic": "wie viele Daten du wann überträgst – aber nicht ihren Inhalt"
@@ -4523,6 +4527,7 @@
       "off": {
         "title": "In so einem Meeting vorerst ausgeschaltet",
         "chat": "Chat und Dateien",
+        "files": "Dateien",
         "board": "Whiteboard",
         "preview": "Vorschau der Bildschirmfreigabe"
       },
@@ -4603,10 +4608,48 @@
       "title": "Du musst dich neu verbinden",
       "text": "In diesem Meeting haben zu viele Teilnehmer gewechselt: Neue werden dich nicht hören können."
     },
+    "chat": {
+      "changing": "Nachricht nicht gesendet: Die Schlüssel werden noch gewechselt. Sende sie noch einmal",
+      "unadmitted": {
+        "one": "Nachricht nicht gesendet: Niemand kann sie lesen, bis du {{name}} hereinlässt",
+        "some": "Nachricht nicht gesendet: Niemand kann sie lesen, bis du eine der wartenden Personen hereinlässt"
+      },
+      "empty": {
+        "title": "Nur Teilnehmer sehen die Nachrichten",
+        "text": "Der Server kann sie nicht lesen. Wenn das Meeting endet, verschwinden sie."
+      },
+      "opening": "Wird entschlüsselt…",
+      "unreadable_one": "{{count}} Nachricht konnte nicht gelesen werden",
+      "unreadable_other": "{{count}} Nachrichten konnten nicht gelesen werden",
+      "newer": "Diese Nachricht ist in der neuen Version der Seite zu sehen",
+      "update": "Neu laden",
+      "gap_one": "{{name}}: {{count}} Nachricht ist nicht angekommen",
+      "gap_other": "{{name}}: {{count}} Nachrichten sind nicht angekommen",
+      "before": {
+        "code_one": "Vor deinem Beitritt gab es hier {{count}} Nachricht. Wer per Einladung gekommen ist, sieht sie",
+        "code_other": "Vor deinem Beitritt gab es hier {{count}} Nachrichten. Wer per Einladung gekommen ist, sieht sie",
+        "nobody": "Frühere Nachrichten lassen sich nicht lesen: Gerade ist niemand da, der die Schlüssel hat"
+      },
+      "earlier": "Frühere anzeigen",
+      "loading": "Wird geladen…",
+      "retry": "Laden fehlgeschlagen. Noch einmal versuchen",
+      "waiting": {
+        "left": "Jemand ist gegangen. Wir senden, sobald die Schlüssel gewechselt sind",
+        "keys": "Wir senden, sobald die Schlüssel bereit sind",
+        "admit": "Wir senden, sobald du {{name}} hereinlässt",
+        "admitSome": "Wir senden, sobald du eine der wartenden Personen hereinlässt",
+        "cancel": "Abbrechen"
+      },
+      "files": "Dateien sind in einem verschlüsselten Meeting vorerst ausgeschaltet"
+    },
     "off": {
       "chat": {
         "title": "Der Chat ist in einem verschlüsselten Meeting vorerst ausgeschaltet",
-        "text": "Nachrichten kommen zurück, sobald sie verschlüsselt werden. Sie jetzt zu senden hieße, sie dem Server zu zeigen."
+        "text": "Nachrichten kommen zurück, sobald sie verschlüsselt werden. Sie jetzt zu senden hieße, sie dem Server zu zeigen.",
+        "none": {
+          "title": "In diesem Meeting gibt es keinen Chat",
+          "text": "In neuen verschlüsselten Meetings gibt es ihn."
+        }
       },
       "board": "In einem verschlüsselten Meeting noch nicht verfügbar"
     },

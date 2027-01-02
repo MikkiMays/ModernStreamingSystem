@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { ChatView } from '../core/chat-view';
 import type { Meeting } from '../core/meeting';
 import { currentPlatform } from '../media/platform';
 import type { MediaState } from '../media/session';
@@ -22,7 +23,7 @@ import { StageOverlay } from './StageOverlay';
 import { StageNotch } from './StageNotch';
 import { useStageHotkey } from './useStageHotkey';
 import { CallDock } from './CallDock';
-import { Sidebar, type Panel } from './Sidebar';
+import { loadSealedChat, Sidebar, type Panel } from './Sidebar';
 import { EndMeeting } from './EndMeeting';
 import { Invite } from './Invite';
 import { MeetingSettings } from './MeetingSettings';
@@ -50,7 +51,7 @@ import { hasFeature, notifyDesktop, onDesktopCommand, onNotificationAction } fro
 import { desktopSettingsAvailable, toggleDesktopOverlay } from '../core/desktop-settings';
 import { stageFullscreen, useFullscreen } from '../core/fullscreen';
 import { stageView } from '../core/stage-view';
-import { encrypted } from '../core/meeting-encryption';
+import { encrypted, withChat } from '../core/meeting-encryption';
 import { Store } from '../core/store';
 import { allowed, type RoomAction } from '../core/permissions';
 import { COMPACT } from './breakpoints';
@@ -211,7 +212,7 @@ export function MeetingEnded({
   history: EndedHistory;
   /** Встречи больше нет — о возвращении не говорить. */
   over: boolean;
-  /** Встреча зашифрована: ни переписки, ни файлов в ней нет — читать их не зовут. */
+  /** Встреча зашифрована: переписку хранит только эта страница, а файлов нет — ни срока, ни возвращения к ним не обещают. */
   sealed?: boolean;
   onHome: () => void;
   onHistory: () => void;
@@ -235,7 +236,7 @@ export function MeetingEnded({
           {history === 'served'
             ? t(($) => $.meeting.view.retention)
             : history === 'kept'
-              ? over
+              ? over || sealed
                 ? t(($) => $.meeting.view.keptOver)
                 : t(($) => $.meeting.view.kept)
               : !over && !sealed && t(($) => $.meeting.view.comeBack)}
@@ -270,11 +271,12 @@ export function MeetingEnded({
     </div>
   );
 }
-/** Открытой встрече начинать нечего. */
+/** Открытой встрече начинать нечего, и переписка у неё в снимке. */
 const STARTED = new Store<null>(null);
+const NO_CHAT = new Store<ChatView | null>(null);
 /**
  * Экран конца этой встречи: обещает ровно то, что откроет чат. Считаются сообщения и файлы, чей срок не вышел, — тем же
- * правилом, что и лента чата (`Sidebar`).
+ * правилом, что и лента чата (`Sidebar`). Переписка зашифрованной встречи — в `meeting.chat`, и в счёт идёт прочитанное.
  */
 export function EndedStage({
   meeting,
@@ -288,6 +290,10 @@ export function EndedStage({
   const over = useStore(meeting.over);
   const sealed = encrypted(meeting.admission);
   const unstarted = useStore(sealed ? meeting.unstarted : STARTED);
+  const read = useStoreValue(
+    withChat(meeting.admission) ? meeting.chat : NO_CHAT,
+    (chat) => !!chat?.rows.some((row) => row.kind === 'message' && row.body.state === 'text'),
+  );
   const { files, door } = useMeetingFiles(meeting);
   const alive = (item: { expiresAt: number }) => item.expiresAt > Date.now();
   const readable =
@@ -295,7 +301,7 @@ export function EndedStage({
   return (
     <MeetingEnded
       {...screen}
-      history={!readable ? 'none' : door ? 'kept' : 'served'}
+      history={read ? 'kept' : !readable ? 'none' : door ? 'kept' : 'served'}
       over={over}
       sealed={sealed}
       unstarted={unstarted !== null}
@@ -451,6 +457,10 @@ export function MeetingView({
   useEffect(() => {
     meeting.chatOpen.set(panel === 'chat');
   }, [meeting, panel]);
+  // Чат шифрованной встречи — сразу, а не по первому нажатию: встреча длинная, и выкатка за это время убрала бы его файл.
+  useEffect(() => {
+    if (withChat(meeting.admission)) void loadSealedChat().catch(() => {});
+  }, [meeting]);
   // Нажатие в уведомлении Windows: «Впустить» и «Отклонить» решает встреча, здесь — какую панель открыть.
   useEffect(
     () =>

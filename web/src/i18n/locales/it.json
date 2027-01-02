@@ -2473,6 +2473,7 @@
       "knockMany_other": "{{name}} e altri {{count}} chiedono di entrare",
       "admit": "Ammetti",
       "deny": "Rifiuta",
+      "message": "Nuovo messaggio",
       "mention": "{{name}} ti ha menzionato",
       "join": "{{name}} è entrato",
       "joinMany_one": "{{name}} e altri {{count}} sono entrati",
@@ -3000,6 +3001,7 @@
     "encryption": {
       "label": "Crittografia end-to-end",
       "on": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. Chat, file e lavagna sono disattivati",
+      "onWithChat": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. File e lavagna sono disattivati",
       "unavailable": "Per ora solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "cannot": "Per ora la crittografia end-to-end funziona solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "again": "Riprova",
@@ -4540,7 +4542,8 @@
       "title": "Crittografia",
       "on": {
         "title": "La crittografia end-to-end è attiva",
-        "text": "Voce, videocamera e condivisione schermo vengono crittografate sui dispositivi dei partecipanti. Il server Cord le inoltra e non può decifrarle."
+        "text": "Voce, videocamera e condivisione schermo vengono crittografate sui dispositivi dei partecipanti. Il server Cord le inoltra e non può decifrarle.",
+        "withChat": "Voce, videocamera, condivisione schermo e chat vengono crittografate sui dispositivi dei partecipanti. Il server Cord le inoltra e non può decifrarle."
       },
       "asking": "Non ti hanno ancora fatto entrare: non senti nessuno e nessuno ti sente",
       "askingHeard": "Non ti hanno ancora fatto entrare: per ora non senti nessuno",
@@ -4560,6 +4563,7 @@
         "title": "Il server Cord vede",
         "people": "chi è nella riunione, i nomi, gli orari di ingresso e di uscita",
         "name": "il nome della riunione",
+        "chat": "chat: chi ha scritto e quando, e la lunghezza approssimativa del messaggio — ma non il testo",
         "media": "musica e Cinema: cosa è in riproduzione e chi l'ha avviata — li riproduce il server",
         "games": "giochi: mosse, carte, parole e disegni — la partita la gestisce il server",
         "traffic": "quanti dati trasmetti e quando — ma non il loro contenuto"
@@ -4567,6 +4571,7 @@
       "off": {
         "title": "Per ora disattivati in una riunione così",
         "chat": "chat e file",
+        "files": "file",
         "board": "lavagna",
         "preview": "anteprima della condivisione schermo"
       },
@@ -4647,10 +4652,51 @@
       "title": "Devi riconnetterti",
       "text": "In questa riunione sono cambiati troppi partecipanti: i nuovi non potranno sentirti."
     },
+    "chat": {
+      "changing": "Messaggio non inviato: le chiavi stanno ancora cambiando. Invialo di nuovo",
+      "unadmitted": {
+        "one": "Messaggio non inviato: nessuno può leggerlo finché non fai entrare {{name}}",
+        "some": "Messaggio non inviato: nessuno può leggerlo finché non fai entrare una delle persone in attesa"
+      },
+      "empty": {
+        "title": "Solo i partecipanti vedono i messaggi",
+        "text": "Il server non può leggerli. Alla fine della riunione spariranno."
+      },
+      "opening": "Decifratura…",
+      "unreadable_one": "Impossibile leggere {{count}} messaggio",
+      "unreadable_many": "Impossibile leggere {{count}} messaggi",
+      "unreadable_other": "Impossibile leggere {{count}} messaggi",
+      "newer": "Questo messaggio si vede nella nuova versione della pagina",
+      "update": "Aggiorna",
+      "gap_one": "{{name}}: {{count}} messaggio non è arrivato",
+      "gap_many": "{{name}}: {{count}} messaggi non sono arrivati",
+      "gap_other": "{{name}}: {{count}} messaggi non sono arrivati",
+      "before": {
+        "code_one": "Prima del tuo ingresso qui c'era {{count}} messaggio. Lo vede chi è entrato con l'invito",
+        "code_many": "Prima del tuo ingresso qui c'erano {{count}} messaggi. Li vede chi è entrato con l'invito",
+        "code_other": "Prima del tuo ingresso qui c'erano {{count}} messaggi. Li vede chi è entrato con l'invito",
+        "nobody": "I messaggi precedenti non si possono leggere: ora non c'è nessuno che abbia le chiavi"
+      },
+      "earlier": "Mostra precedenti",
+      "loading": "Caricamento…",
+      "retry": "Caricamento non riuscito. Riprova",
+      "waiting": {
+        "left": "Qualcuno è uscito. Lo invieremo appena le chiavi saranno cambiate",
+        "keys": "Lo invieremo appena le chiavi saranno pronte",
+        "admit": "Lo invieremo appena farai entrare {{name}}",
+        "admitSome": "Lo invieremo appena farai entrare una delle persone in attesa",
+        "cancel": "Annulla"
+      },
+      "files": "Per ora i file sono disattivati in una riunione crittografata"
+    },
     "off": {
       "chat": {
         "title": "Per ora la chat è disattivata in una riunione crittografata",
-        "text": "I messaggi torneranno quando saranno crittografati. Inviarli adesso significherebbe mostrarli al server."
+        "text": "I messaggi torneranno quando saranno crittografati. Inviarli adesso significherebbe mostrarli al server.",
+        "none": {
+          "title": "In questa riunione non c'è la chat",
+          "text": "C'è nelle nuove riunioni crittografate."
+        }
       },
       "board": "Non ancora disponibile in una riunione crittografata"
     },

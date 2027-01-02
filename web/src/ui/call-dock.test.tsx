@@ -135,12 +135,25 @@ describe('непрочитанные в чате (R87)', () => {
     expect(screen.getByRole('button', { name: 'Чат' }).querySelector('.dock-badge')).toBeNull();
   });
 
+  it('зашифрованная встреча с чатом: непрочитанное считается, как в открытой', () => {
+    dock(fakeMeeting({ unread: 3, e2ee: 2 }));
+    expect(screen.getByRole('button', { name: 'Чат, 3 непрочитанных' })).toBeInTheDocument();
+  });
+
   it('телефон: кружок на «ещё», число — у пункта «Чат и файлы»', async () => {
     dock(fakeMeeting({ unread: 2 }), { compact: true });
     const more = screen.getByRole('button', { name: 'Настройки и действия' });
     expect(more.querySelector('.dock-badge')).toHaveTextContent('2');
     fireEvent.click(more);
     const item = await screen.findByRole('menuitem', { name: /Чат и файлы/ });
+    expect(within(item).getByText('2')).toBeInTheDocument();
+  });
+
+  it('телефон, зашифрованная встреча: пункт назван так же, как раздел, который он открывает, — «Чат»', async () => {
+    dock(fakeMeeting({ unread: 2, e2ee: 2 }), { compact: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Настройки и действия' }));
+    const item = await screen.findByRole('menuitem', { name: /^Чат/ });
+    expect(item).not.toHaveTextContent('файлы');
     expect(within(item).getByText('2')).toBeInTheDocument();
   });
 });

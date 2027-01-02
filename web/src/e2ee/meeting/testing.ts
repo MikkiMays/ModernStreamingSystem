@@ -59,6 +59,7 @@ export function wireTo(core: Core, socket: CoreTransport): Wire {
       return cards.map(({ member, card }) => ({ member, card: text(card) }));
     },
     reread: () => request(() => seen(core.snapshot())),
+    messages: async () => ({ messages: [], older: null }),
     subscribe(listener) {
       const signal = (event: TransportEvent): WireSignal => {
         switch (event.type) {

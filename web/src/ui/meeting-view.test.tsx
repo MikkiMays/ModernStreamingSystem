@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Attachment, Snapshot } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import { Store } from '../core/store';
+import type { ChatBody, ChatRow, ChatView } from '../core/chat-view';
 import { t } from '../i18n';
 import type { MusicPlayerState } from '../media/music-player';
 import { ControlNotice, EndedStage, leaveThen, MediaUnlock, MeetingEnded } from './MeetingView';
@@ -271,18 +272,26 @@ describe('история на экране конца', () => {
     messagesKept = false,
     over = closedAt != null,
     files = async () => [],
+    chat = null,
   }: {
     messages?: Snapshot['messages'];
     closedAt?: number | null;
     messagesKept?: boolean;
     over?: boolean;
     files?: () => Promise<Attachment[]>;
+    /** Переписка зашифрованной встречи; без неё встреча открытая. */
+    chat?: ChatView | null;
   }) => {
     const api = { files: vi.fn(files) };
     const meeting = {
-      admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: {} },
+      admission: {
+        ...{ roomId: 'room', participantId: 'self', credential: 'token' },
+        snapshot: chat ? { e2ee: 2 } : {},
+      },
       encryption: new Store(null),
       snapshot: new Store({ id: 'room', closedAt, participants: [], messages }),
+      chat: new Store(chat),
+      unstarted: new Store(null),
       ended: new Store('Конец'),
       messagesKept: new Store(messagesKept),
       over: new Store(over),
@@ -355,6 +364,31 @@ describe('история на экране конца', () => {
 
   it('комнаты уже нет — то же', async () => {
     await ending({ over: true });
+    says(null);
+    expect(button()).toBeNull();
+  });
+
+  const row = (body: ChatBody): ChatRow => ({
+    ...{ kind: 'message', id: 'm1', author: 'a', own: false, name: 'Аня', linked: true, at: 0 },
+    body,
+  });
+  it.each([
+    ['вышел из идущей', null],
+    ['встречу завершили', Date.now()],
+  ])(
+    'зашифрованная, %s: прочитанное осталось на странице — без обещаний о сроке, файлах и возвращении',
+    async (_, closedAt) => {
+      const rows = [row({ state: 'unreadable' }), row({ state: 'text', text: 'привет' })];
+      const api = await ending({ closedAt, chat: { rows, earlier: 'none', before: null } });
+      says(keptOver);
+      expect(button()).toBeVisible();
+      expect(api.files).not.toHaveBeenCalled();
+    },
+  );
+
+  it('зашифрованная, и прочитать не удалось ничего — показать нечего, обещать тоже', async () => {
+    const rows = [row({ state: 'unreadable' }), row({ state: 'newer' })];
+    await ending({ chat: { rows, earlier: 'none', before: { count: 3, why: 'code' } } });
     says(null);
     expect(button()).toBeNull();
   });

@@ -65,6 +65,7 @@ const inside = (file: string) => file.startsWith('e2ee/') || file.startsWith(CHE
 const AGREEMENT = 'core/link-fragment.test.ts';
 /** Соседи связки в `core/`: их зовёт она, а не они её. */
 const NEIGHBOURS = [
+  'core/chat-view.ts',
   'core/e2ee-wire.ts',
   'core/link-fragment.ts',
   'core/meeting-mode.ts',
@@ -72,13 +73,14 @@ const NEIGHBOURS = [
 ];
 /** Сторона ключей в связке — поимённо: сама связка, её память и хранилище, транспорт сеанса, проверка умения. Всё прочее
  *  об оболочке ключей не знает. */
-const KEYS = ['index', 'rejoins', 'state', 'transport', 'capability', 'testing'].map(
-  (name) => `e2ee/meeting/${name}`,
-);
+const KEYS = [
+  ...['index', 'rejoins', 'state', 'transport', 'capability', 'testing', 'testing-room'],
+  ...['chat', 'chat-history', 'chat-list', 'chat-past', 'chat-send'],
+].map((name) => `e2ee/meeting/${name}`);
 /** Тест, где настоящие части собраны вместе. */
-const TOGETHER = 'e2ee/meeting/together.test.ts';
+const TOGETHER = ['together', 'chat-together'].map((name) => `e2ee/meeting/${name}.test.ts`);
 const onKeysSide = (file: string) =>
-  file === TOGETHER ||
+  TOGETHER.includes(file) ||
   KEYS.some((name) => [`${name}.ts`, `${name}.test.ts`, `${name}-shell.test.ts`].includes(file));
 /** Двери продукта к шифрованию: все — ленивые и все — в одном файле. */
 const DOORS = ['e2ee/meeting', 'e2ee/meeting/capability'].map(

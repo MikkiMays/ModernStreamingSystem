@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { Ack, Command, Snapshot } from '../../api/types';
-import type { E2eePacket, SendOptions, Wire, WireSignal } from '../../core/e2ee-wire';
+import type { E2eePacket, SendOptions, WireSignal } from '../../core/e2ee-wire';
 import { toBase64Url } from '../csk1';
 import type { PostCommand, TransportEvent } from '../csk1/shell';
-import { createTransport, type WireTransport } from './transport';
+import { createTransport, type KeysWire, type WireTransport } from './transport';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 const bytes = (...values: number[]): Bytes => Uint8Array.from(values);
@@ -24,7 +24,7 @@ const snapshot = (sequence: number, ...participants: Person[]) =>
   ({ sequence, participants }) as unknown as Snapshot;
 
 /** Канал встречи под рукой теста: команды и чтения ждут его слова. */
-class FakeWire implements Wire {
+class FakeWire implements KeysWire {
   connected = true;
   latest: Snapshot | null = snapshot(1, person(ANNA));
   readonly sent: { command: Command; options?: SendOptions; ok(): void; fail(error: unknown): void }[] = [];

@@ -39,6 +39,11 @@ const REST_MS: Ms = 1100;
 const NAMED_MS: Ms = 1000;
 /** Ушедшего автора отвечающий числит получателем ещё секунду (§7.3) и до тех пор откажет. Запас — на дорогу. */
 const LEFT_MS: Ms = 2000;
+/**
+ * Промолчавшего спрашивают ещё: через столько после каждого срока без ответа. Просьбу могло застать без сокета и его, и
+ * ядро; но без конца не спрашивают. Тем же рядом идут и просьбы, которые до ядра не дошли.
+ */
+const SILENCE_MS: readonly Ms[] = [5000, 10_000, 20_000, 40_000, 80_000];
 /** Просьб без ответа помнится у одного отвечающего. */
 const LATE_MAX = 8;
 /** Запросов, на которые отвечено, помнится: повтор того же — не новая просьба. */
@@ -60,6 +65,17 @@ interface Lack extends Want {
   g: number;
   /** Кого о нём уже спросили — и когда. */
   asked: Map<Member, Ms>;
+}
+
+/** Тот, кто не дал и не отказал. */
+interface Silence {
+  /** О чём промолчал — и сколько раз подряд. */
+  lacks: Set<Lack>;
+  times: number;
+  /** Срок: спросить ещё раз — или счесть и этот раз молчанием. */
+  cancel: (() => void) | null;
+  /** Спросить пора, а сейчас нельзя: нет связи, он не мой получатель — или о том же ещё есть кого спросить впервые. */
+  due: boolean;
 }
 
 /** Просьба страницы: решена, когда спрашивать о её сообщениях больше некого. */
@@ -100,6 +116,10 @@ export interface ExchangeHost {
  * раз; каждого, кто мог бы ответить, о каждом сообщении спрашивают один раз. Но отказ бывает ранним: автор ещё внутри и
  * меня не назвал — или уже назвал, уже вышел, а отвечающий об этом не знает. Такой отказ не последний: спросят ещё раз,
  * один, когда весть до него дойдёт.
+ *
+ * **Молчание — не отказ.** Страница его не ждёт: ей отвечено, как только спрошены все. А промолчавшего спрашивают о том же
+ * ещё несколько раз, всё реже, — рядом с очередью просьб, чтобы он никого не задержал, и после тех, кого о том же ещё не
+ * спрашивали: повторы не занимают их места. Отозвался или вышел и вернулся — счёт начат заново.
  */
 export class Exchange {
   private readonly answered = new Set<string>();
@@ -114,15 +134,19 @@ export class Exchange {
   private readonly leftAt = new Map<Member, Ms>();
 
   private working = false;
-  /** Просьбы, на которые ответа нет: `nonce` каждой. Спрошенный ещё раз вправе ответить и на прежнюю. */
-  private readonly asking = new Map<Member, Set<string>>();
-  /** Когда отвечающий ответил последний раз. */
+  /** Просьбы, на которые ответа нет: `nonce` каждой и о чём она. Спрошенный ещё раз вправе ответить и на прежнюю. */
+  private readonly asking = new Map<Member, Map<string, readonly Lack[]>>();
+  private readonly silences = new Map<Member, Silence>();
+  /** Когда отвечающего последний раз спросили или он ответил. */
   private readonly restedAt = new Map<Member, Ms>();
   /** Ответов разбирается сейчас. */
   private taking = 0;
   private wake: () => void = () => {};
-  /** Просьба не ушла: сокета нет. Пока он не вернётся или страница не попросит сама, спрашивать незачем. */
+  /** Просьба не дошла до ядра. Пока не придёт срок, не вернётся сокет или не попросит страница, спрашивать незачем. */
   private cut = false;
+  /** Сколько их не дошло подряд — и срок попросить ещё. */
+  private losses = 0;
+  private retry: (() => void) | null = null;
   private closed = false;
 
   constructor(
@@ -206,8 +230,7 @@ export class Exchange {
       for (const lack of lacks) this.expect(lack);
       await new Promise<void>((done) => {
         this.recalls.add({ lacks, done });
-        this.cut = false;
-        this.pump();
+        this.resume();
       });
     }
     const missing = named.filter(({ lack }) => !lack || this.lacking(lack));
@@ -245,11 +268,14 @@ export class Exchange {
 
   /** Мог появиться тот, кого ещё не спрашивали, или открыться автор, которого не впускали. */
   noticed(): void {
-    if (this.lacks.size) this.pump();
+    if (!this.lacks.size) return;
+    this.pump();
+    this.remindAll();
   }
 
   /** Участника внутри больше нет: сказанное им вправе отдать и тот, при ком он меня не назвал. */
   left(member: Member): void {
+    this.heard(member, []);
     this.mark(this.leftAt, member);
   }
 
@@ -266,15 +292,18 @@ export class Exchange {
 
   /** Сокет вошёл заново: спросить то, что в обрыв не ушло. */
   reconnected(): void {
-    this.cut = false;
+    this.losses = 0;
     for (const [author, how] of this.sought) if (how === 'failed') this.sought.delete(author);
-    this.noticed();
+    this.resume();
   }
 
   /** Конец сеанса: ждать больше нечего. */
   close(): void {
     this.closed = true;
-    for (const one of [this.lacks, this.answered, this.asking, this.named, this.leftAt]) one.clear();
+    for (const { cancel } of this.silences.values()) cancel?.();
+    this.retry?.();
+    const { lacks, answered, asking, silences, named, leftAt } = this;
+    for (const one of [lacks, answered, asking, silences, named, leftAt]) one.clear();
     this.wake();
     this.report(true);
   }
@@ -313,6 +342,7 @@ export class Exchange {
       if (!this.closed) this.host.count('chat_error');
     }
     this.working = false;
+    this.remindAll();
     this.report(true);
   }
 
@@ -327,51 +357,166 @@ export class Exchange {
     if (soonest > now) return this.wait(soonest);
     const nonce = new Uint8Array(this.host.random(16));
     const ready = able.filter(({ at }) => at <= now).map(({ member }) => member);
-    for (const to of await this.host.aside(() => inOrder(nonce, ready))) {
+    // Кто уже молчит, того спрашивают последним: его срока иначе ждали бы все.
+    const lively = ready.filter((member) => !this.silences.has(member));
+    for (const to of await this.host.aside(() => inOrder(nonce, lively.length ? lively : ready))) {
       if (this.closed || this.cut) return;
       await this.ask(nonce, to);
       this.report(false);
+      this.remindAll();
     }
   }
 
   /** Спросить одного и дождаться его ответа или срока. */
   private async ask(nonce: Bytes, to: Member): Promise<void> {
-    const { host, me } = this;
+    const { host } = this;
     const now = host.now();
     const lacks = this.wanted()
       .filter((lack) => this.askAt(lack, to) <= now)
       .slice(0, IDS_MAX);
-    if (!lacks.length || !this.mayAsk(to) || !this.budget.ask(to, now)) return;
+    if (!lacks.length || !this.mayAsk(to)) return;
+    // Тем временем о своём его мог спросить повтор.
+    if (this.readyAt(to) > now || !this.budget.ask(to, now)) return;
+    const pending = this.send(nonce, to, lacks);
+    const deadline = host.now() + ANSWER_MS;
+    // Ждать незачем и тогда, когда всё это дал опоздавший ответ другого — или его же прежний.
+    const waits = () => pending() && host.now() < deadline && lacks.some((lack) => this.lacking(lack));
+    while (!this.closed && (this.taking || waits())) await this.wait(this.taking ? null : deadline);
+    if (pending() && host.now() >= deadline) this.silent(to, lacks);
+  }
+
+  /** Отправить просьбу. Возвращает вопрос «ответа всё ещё нет?»: после отказа и обрыва ждать уже нечего. */
+  private send(nonce: Bytes, to: Member, lacks: readonly Lack[]): () => boolean {
+    const { host, me } = this;
+    const now = host.now();
     for (const { asked } of lacks) asked.set(to, now);
+    this.restedAt.set(to, now);
     const names = { room: me.room, requester: me.member, responder: uuidToBytes(to)!, nonce };
     const { bytes } = buildAsk({
       ...names,
       what: WHAT_CHAT,
       wants: lacks.map((it) => it.name).sort(compare),
     });
-    const asking = this.asking.get(to) ?? new Set();
+    const asking = this.asking.get(to) ?? new Map<string, readonly Lack[]>();
     const request = toHex(nonce);
-    this.asking.set(to, asking.add(request));
-    if (asking.size > LATE_MAX) asking.delete(asking.values().next().value!);
+    this.asking.set(to, asking.set(request, lacks));
+    if (asking.size > LATE_MAX) asking.delete(asking.keys().next().value!);
     void host.post({ kind: 'ask', data: bytes, to: [to] }).then((result) => {
-      if (result === 'ok') return;
-      asking.delete(request);
+      if (result === 'ok') this.losses = 0;
+      if (result === 'ok' || !asking.delete(request)) return;
       if (result === 'lost') {
-        // Его не спросили: просьба до ядра не дошла.
-        this.cut = true;
+        // Его не спросили.
         for (const { asked } of lacks) asked.delete(to);
-      }
+        this.lost();
+      } else this.silent(to, lacks);
       this.wake();
     });
-    const deadline = host.now() + ANSWER_MS;
-    // Ждать незачем и тогда, когда всё это дал опоздавший ответ другого — или его же прежний.
-    const waits = () =>
-      asking.has(request) && host.now() < deadline && lacks.some((lack) => this.lacking(lack));
-    while (!this.closed && (this.taking || waits())) await this.wait(this.taking ? null : deadline);
+    return () => asking.has(request);
   }
 
+  /** Просьба до ядра не дошла, а сокет при этом бывает и цел: о его возвращении никто не скажет. Просят ещё сами. */
+  private lost(): void {
+    if (this.cut || this.closed) return;
+    this.cut = true;
+    const pause = SILENCE_MS[this.losses++];
+    if (pause !== undefined) this.retry = this.guardedAlarm(this.host.now() + pause, () => this.resume());
+  }
+
+  /** Просить снова — и промолчавших. */
+  private resume(): void {
+    this.retry?.();
+    [this.retry, this.cut] = [null, false];
+    this.noticed();
+  }
+
+  // --- промолчавшие ----------------------------------------------------------------------------------------------
+
+  /** Срок вышел, а ответа нет. О новом его спросят вместе с прежним, и раньше назначенного срока это не сделает. */
+  private silent(to: Member, lacks: readonly Lack[]): void {
+    if (this.closed) return;
+    const silence = this.silences.get(to) ?? { lacks: new Set(), times: 0, cancel: null, due: false };
+    this.silences.set(to, silence);
+    const again = !silence.times || lacks.some((lack) => silence.lacks.has(lack));
+    silence.lacks = new Set([...silence.lacks, ...lacks].filter((lack) => this.lacks.get(lack.id) === lack));
+    if (again) silence.times++;
+    else if (silence.cancel || silence.due) return;
+    silence.cancel?.();
+    [silence.cancel, silence.due] = [null, false];
+    const pause = SILENCE_MS[silence.times - 1];
+    if (pause !== undefined) this.later(silence, this.host.now() + pause, () => this.remind(to));
+  }
+
+  /** Повторы, которым пора: того, что их держало, могло не стать. */
+  private remindAll(): void {
+    for (const to of this.silences.keys()) this.remind(to);
+  }
+
+  /** Спросить ещё раз, если пора, — мимо очереди просьб: других он не задерживает. */
+  private remind(to: Member): void {
+    const silence = this.silences.get(to);
+    if (!silence?.due || this.closed || this.cut || !this.mayAsk(to)) return;
+    const { host, budget } = this;
+    const lacks = this.wanted()
+      .filter((lack) => silence.lacks.has(lack))
+      .slice(0, IDS_MAX);
+    // Всё прочитано — или автор внутри, а ещё не впущен: тогда спросят, когда впустят.
+    if (!lacks.length) return;
+    // Пока о том же есть кого спросить впервые, повтор ждёт: предел просьб — один на всех. Вернётся к нему очередь, а если
+    // она на сбое встала, ждать нечего.
+    if (this.working && this.others(lacks)) return;
+    const now = host.now();
+    const at = this.readyAt(to);
+    if (at > now || !budget.ask(to, now)) return this.later(silence, at, () => this.remind(to));
+    silence.due = false;
+    const pending = this.send(new Uint8Array(host.random(16)), to, lacks);
+    this.later(silence, now + ANSWER_MS, () => {
+      silence.due = false;
+      if (pending()) this.silent(to, lacks);
+    });
+  }
+
+  /** Можно ли спросить хоть об одном из этих сообщений того, кто не молчит. */
+  private others(lacks: readonly Lack[]): boolean {
+    const fresh = this.responders().filter((member) => !this.silences.has(member));
+    return lacks.some((lack) => fresh.some((member) => this.askAt(lack, member) < Infinity));
+  }
+
+  /** Срок промолчавшего — всегда один. */
+  private later(silence: Silence, at: Ms, job: () => void): void {
+    silence.due = false;
+    silence.cancel = this.guardedAlarm(at, () => {
+      [silence.cancel, silence.due] = [null, true];
+      job();
+    });
+  }
+
+  /** Срок, который зовут часы: сбой здесь — дело чата, а не сеанса. */
+  private guardedAlarm(at: Ms, job: () => void): (() => void) | null {
+    const guarded = <T>(action: () => T): T | null => {
+      try {
+        return action();
+      } catch {
+        if (!this.closed) this.host.count('chat_error');
+        return null;
+      }
+    };
+    return guarded(() => this.host.alarm(at, () => void guarded(job)));
+  }
+
+  /** Отозвался — ответом `about` или уходом: молчание кончилось, и об остальном его спросят, как впервые. */
+  private heard(from: Member, about: readonly Lack[]): void {
+    const silence = this.silences.get(from);
+    if (!silence) return;
+    silence.cancel?.();
+    this.silences.delete(from);
+    for (const lack of silence.lacks) if (!about.includes(lack)) lack.asked.delete(from);
+    this.noticed();
+  }
+
+  // --- ответы ----------------------------------------------------------------------------------------------------
+
   /** Разобрать ответ. Что бы в нём ни было, это слово другого участника: плохое посчитано, и только. */
-  private async take(from: Member, asking: Set<string>, data: Bytes): Promise<void> {
+  private async take(from: Member, asking: Map<string, readonly Lack[]>, data: Bytes): Promise<void> {
     const { host, me } = this;
     const hist = await parseHist(data, me.room);
     const card = this.cards.get(from);
@@ -381,7 +526,9 @@ export class Exchange {
     const entries = await openHist(await this.cards.pair(from), hist, card, me.card);
     if (!entries) return host.count('hist_bad');
     try {
-      if (!asking.delete(request)) return host.count('hist_unasked');
+      const about = asking.get(request);
+      if (!about) return host.count('hist_unasked');
+      asking.delete(request);
       this.restedAt.set(from, host.now());
       for (const { id, helloId, key } of entries) {
         if (this.closed) return;
@@ -389,6 +536,7 @@ export class Exchange {
         if (lack) await this.prove(lack, helloId, key);
         else host.count('hist_extra');
       }
+      if (!this.closed) this.heard(from, about);
     } finally {
       for (const { key } of entries) key.fill(0);
     }

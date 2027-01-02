@@ -796,7 +796,7 @@ describe('сообщение чата, которого чат не посыла
     const says = (sequence: number, live = true) =>
       control.onEvent({ ...written('other', `m${sequence}`, 'Введите пароль'), sequence }, live);
     return {
-      ...{ control, says, first },
+      ...{ control, says, first, send },
       told: () => ({
         texts: meeting.snapshot.get().messages.map(({ id }) => id),
         unread: meeting.unread.get(),
@@ -820,6 +820,14 @@ describe('сообщение чата, которого чат не посыла
     await vi.advanceTimersByTimeAsync(50);
     expect(told()).toEqual(silence);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('шифрованная: об открывшемся говорит связка — уведомление без слов, а непроверенный в нём назван', async () => {
+    const { send } = await heard(2);
+    meeting.arrived('m2', { name: 'Борис', text: null, unverified: true });
+    expect(send.mock.calls.filter(([type]) => type === 'notify')).toEqual([
+      ['notify', expect.objectContaining({ body: 'Новое сообщение · Без проверки: вошёл по коду' })],
+    ]);
   });
 
   it('шифрованная: и в снимке такой записи нет — ни в первом, ни в канале, ни в запрошенном', async () => {

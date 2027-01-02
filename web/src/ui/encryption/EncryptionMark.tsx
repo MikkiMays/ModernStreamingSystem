@@ -1,7 +1,7 @@
 import { KeyRound, Lock } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EncryptionState } from '../../core/meeting-encryption';
+import { withChat, type EncryptionState } from '../../core/meeting-encryption';
 import type { Meeting } from '../../core/meeting';
 import type { Translate } from '../../i18n';
 import { Popover } from '../kit';
@@ -58,6 +58,7 @@ function MeetingMark({
       state={state}
       moments={moments}
       people={participants}
+      chat={withChat(meeting.admission)}
       open={open}
       onOpenChange={(next) => desk.panel.set(next)}
       onAdmit={(id) => desk.admit(id)}
@@ -74,6 +75,7 @@ export function Mark({
   state,
   moments,
   people,
+  chat,
   open,
   onOpenChange,
   onAdmit,
@@ -82,6 +84,7 @@ export function Mark({
   state: EncryptionState;
   moments: Moments;
   people: readonly Named[];
+  chat?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdmit: (id: string) => void;
@@ -126,6 +129,7 @@ export function Mark({
           state={state}
           moments={moments}
           people={people}
+          chat={chat}
           onAdmit={onAdmit}
           onPeople={onPeople}
         />

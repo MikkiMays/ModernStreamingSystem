@@ -54,6 +54,7 @@
 | динамики                          | speakers                       | altavoces            | haut-parleurs           | altoparlanti            | 扬声器       | Lautsprecher        | alto-falantes            |
 | шумоподавление                    | noise suppression              | supresión de ruido   | suppression du bruit    | soppressione del rumore | 降噪         | Rauschunterdrückung | supressão de ruído       |
 | чат                               | chat                           | chat                 | chat                    | chat                    | 聊天         | Chat                | chat                     |
+| сообщение                         | message                        | mensaje              | message                 | messaggio               | 消息         | Nachricht           | mensagem                 |
 | реакция                           | reaction                       | reacción             | réaction                | reazione                | 表情回应     | Reaktion            | reação                   |
 | интеграция                        | integration                    | integración          | intégration             | integrazione            | 集成         | Integration         | integração               |
 | кинозал                           | Cinema                         | Cine                 | Cinéma                  | Cinema                  | 影院         | Kino                | Cinema                   |
@@ -108,6 +109,7 @@
 | -------------------------- | --------------------- | ---------------------------- | --------------------------- | ----------------------- | ---------- | ---------------------------- | ----------------------------- |
 | сквозное шифрование        | end-to-end encryption | cifrado de extremo a extremo | chiffrement de bout en bout | crittografia end-to-end | 端到端加密 | Ende-zu-Ende-Verschlüsselung | criptografia de ponta a ponta |
 | ключ (шифрования)          | key                   | clave                        | clé                         | chiave                  | 密钥       | Schlüssel                    | chave                         |
+| расшифровать               | decrypt               | descifrar                    | déchiffrer                  | decifrare               | 解密       | entschlüsseln                | descriptografar               |
 | впустить (дать свой ключ)  | let in                | dejar entrar                 | faire entrer                | far entrare             | 允许进入   | hereinlassen                 | deixar entrar                 |
 | без проверки (участник)    | not verified          | sin verificar                | sans vérification           | senza verifica          | 未验证     | nicht überprüft              | sem verificação               |
 | по ссылке (чем проверен)   | via link              | por enlace                   | par lien                    | tramite link            | 通过链接   | per Link                     | pelo link                     |

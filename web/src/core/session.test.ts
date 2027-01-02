@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { request } from '../api/client';
-import { encryptionOffered } from './meeting-encryption';
+import { chatOffered, encryptionOffered } from './meeting-encryption';
 import { adopt, connect, disconnect, renew, serverInfo, session } from './session';
 import { rememberServer } from './servers';
 
@@ -116,3 +116,19 @@ it.each([
   await serverInfo();
   expect(encryptionOffered.get()).toBe(offered);
 });
+
+it.each([
+  ['optin', true, true],
+  ['default', true, true],
+  ['optin', false, false],
+  ['optin', undefined, false],
+  // Чат для уже начатых встреч, а новых сервер не предлагает: обещать нечего.
+  ['off', true, false],
+])(
+  'чат в новой шифрованной встрече: встречи — %s, чат — %s; обещан — %s',
+  async (e2ee, e2eeChat, offered) => {
+    vi.mocked(fetch).mockResolvedValueOnce(answer({ passwordRequired: false, nodes: [], e2ee, e2eeChat }));
+    await serverInfo();
+    expect(chatOffered.get()).toBe(offered);
+  },
+);

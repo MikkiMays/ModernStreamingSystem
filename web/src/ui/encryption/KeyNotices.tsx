@@ -1,7 +1,7 @@
 import { EyeOff, KeyRound } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EncryptionState } from '../../core/meeting-encryption';
+import { verifies, type EncryptionState } from '../../core/meeting-encryption';
 import type { Meeting } from '../../core/meeting';
 import { readPresenceBy } from '../abuse/Presence';
 import { Button, PHONE_QUERY, useMediaQuery } from '../kit';
@@ -11,7 +11,7 @@ import type { Desk, Moments } from './desk';
 import { CardFace, cardName, named, Parted, Phrase, type Named } from './names';
 import { pressable, useSteady } from './steady';
 import { useEncryption } from './use-encryption';
-import { alone, bannerOf, doorOf, verifies, type KeyBanner } from './view';
+import { alone, bannerOf, doorOf, type KeyBanner } from './view';
 
 /**
  * Ключи встречи на сцене: плашка о них, вопросы у двери и строка тому, кто вошёл по коду первым. `silent` — связи нет,

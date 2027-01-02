@@ -35,6 +35,9 @@ type Packet = Extract<TransportEvent, { type: 'packet' }>;
 type Cards = Awaited<ReturnType<Transport['readCards']>>;
 const KINDS: readonly string[] = ['key', 'need', 'beat', 'ask', 'hist'] satisfies Packet['kind'][];
 
+/** Канал встречи без переписки: чат читает её сам, мимо сеанса ключей. */
+export type KeysWire = Omit<Wire, 'messages'>;
+
 export interface WireTransport extends Transport {
   /** Числа для служебной панели и отчёта клиента: по виду и исходу, без содержимого и без строк участников. */
   stats(): Readonly<Record<string, number>>;
@@ -47,7 +50,7 @@ export interface WireTransport extends Transport {
  * адаптер не знает.
  */
 export function createTransport(
-  wire: Wire,
+  wire: KeysWire,
   options: { timer?: (fire: () => void, ms: number) => unknown } = {},
 ): WireTransport {
   return new Adapter(wire, options.timer ?? ((fire, ms) => setTimeout(fire, ms)));
@@ -73,7 +76,7 @@ class Adapter implements WireTransport {
   private checking = false;
 
   constructor(
-    private readonly wire: Wire,
+    private readonly wire: KeysWire,
     private readonly timer: (fire: () => void, ms: number) => unknown,
   ) {
     this.unsubscribe = wire.subscribe((signal) => this.receive(signal));

@@ -51,6 +51,9 @@ function told(file: string, text: string): string[] {
   const literal = (node: ts.Expression | undefined): boolean => {
     if (!node) return false;
     if (ts.isStringLiteralLike(node) || node.getText() === HELPERS[file]?.words) return true;
+    // Слова из каталога — без вставок: их тоже написали заранее.
+    if (ts.isCallExpression(node) && node.expression.getText() === 't')
+      return node.arguments.length === 1 && ts.isArrowFunction(node.arguments[0]!);
     return (
       ts.isTemplateExpression(node) &&
       node.templateSpans.every(({ expression }) => WORDS[file]?.includes(expression.getText()))
@@ -97,6 +100,7 @@ describe('ошибки шифрования содержимого не назы
   it.each([
     ['байты в словах', 'throw new Error(`bad key ${key}`);'],
     ['слова — переменной', 'throw new RangeError(text);'],
+    ['вставка в слова из каталога', 'throw new FriendlyError(t(($) => $.chat.failed, { name }));'],
     ['причина приложена', "throw new Error('bad key', { cause: key });"],
     ['имя — переменной', "throw new DOMException('bad key', name);"],
     ['брошена не ошибка', 'throw key;'],
@@ -116,6 +120,7 @@ describe('ошибки шифрования содержимого не назы
     const code = `
       try { run(); } catch (error) { throw error; }
       throw new DOMException('e2ee: no worker', 'InvalidStateError');
+      throw new FriendlyError(t(($) => $.failure.places.chat));
       throw new RangeError(\`csk1: \${field} must be \${length} bytes\`);`;
     expect(told('csk1/derive.ts', code)).toEqual([]);
   });

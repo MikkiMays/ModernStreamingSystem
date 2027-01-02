@@ -24,7 +24,7 @@ const peers = {
   mama: { name: 'Мама', linked: false },
   dima: { name: 'Дима', linked: false },
 };
-const show = (value: EncryptionState, moments: Partial<Moments> = {}) => {
+const show = (value: EncryptionState, moments: Partial<Moments> = {}, chat = false) => {
   const onAdmit = vi.fn();
   const onPeople = vi.fn();
   const at = (now: EncryptionState) => (
@@ -32,6 +32,7 @@ const show = (value: EncryptionState, moments: Partial<Moments> = {}) => {
       state={now}
       moments={quietMoments({ elapsed: new Set(waits(now).keys()), ...moments })}
       people={people}
+      chat={chat}
       onAdmit={onAdmit}
       onPeople={onPeople}
     />
@@ -202,6 +203,15 @@ it('«Сервер Cord видит» и «пока выключены» — по
   expect(rows('В такой встрече пока выключены')).toEqual(['чат и файлы', 'доска', 'превью показа экрана']);
   expect(screen.getByText(/^Ссылка-приглашение несёт секрет/)).toBeInTheDocument();
   expect(screen.getByText(/^Вы открыли Cord в браузере/)).toBeInTheDocument();
+});
+
+it('во встрече есть чат: он шифруется, сервер видит о нём не текст, а выключены только файлы', () => {
+  show(mixed, {}, true);
+  expect(screen.getByText(/^Голос, камера, показ экрана и чат шифруются на устройствах/)).toBeInTheDocument();
+  const seen = rows('Сервер Cord видит');
+  expect(seen).toHaveLength(6);
+  expect(seen).toContain('чат: кто и когда написал и примерную длину сообщения — но не текст');
+  expect(rows('В такой встрече пока выключены')).toEqual(['файлы', 'доска', 'превью показа экрана']);
 });
 
 it('у встречи беседы Telegram ссылки с секретом нет — и строки о ней тоже', () => {

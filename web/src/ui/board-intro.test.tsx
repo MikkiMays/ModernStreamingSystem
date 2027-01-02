@@ -101,9 +101,17 @@ describe('доска из «Интеграций» (R164)', () => {
     await waitFor(() => expect(card()).toHaveTextContent('Доска открыта'));
   });
 
-  it('зашифрованная встреча — карточка неактивна и говорит почему; остальные работают как всегда', () => {
+  // С доской недоступно и «Сохранить в чат»: оно есть только на ней.
+  it.each([
+    ['без чата', 1],
+    ['с чатом', 2],
+  ])('зашифрованная встреча %s — карточка неактивна и говорит почему; остальные — как всегда', (_, mode) => {
     serve();
-    mount(meetingWith(['board.open'], 1));
+    const meeting = meetingWith(['board.open'], mode);
+    mount(meeting);
+    fireEvent.click(card());
+    expect(screen.queryByRole('region', { name: 'Доска рисования' })).toBeNull();
+    expect(meeting.command).not.toHaveBeenCalled();
     expect(card()).toBeDisabled();
     expect(card()).toHaveTextContent('В зашифрованной встрече пока недоступна');
     expect(screen.getByRole('button', { name: /^Музыка/ })).toBeEnabled();

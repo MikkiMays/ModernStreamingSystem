@@ -772,6 +772,14 @@ describe('переключатель сквозного шифрования (Р
     expect(screen.getByText(ON)).toBeInTheDocument();
   });
 
+  it('сервер даёт чат — чата среди выключенного нет', () => {
+    encryption.chatOffered.set(true);
+    offer.set('default');
+    show();
+    expect(screen.getByText(ON.replace('Чат, файлы', 'Файлы'))).toBeInTheDocument();
+    encryption.chatOffered.set(false);
+  });
+
   /**
    * Молчание ядро читает по своему режиму, каким он стал к запросу: при `default` оно значит «зашифруй». Поэтому, пока
    * переключатель на экране слушается, выбор назван вслух.

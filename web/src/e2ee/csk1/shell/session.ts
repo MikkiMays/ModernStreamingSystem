@@ -333,7 +333,9 @@ export class ShellSession implements Session {
   private enqueueCard(member: Member, bytes: Uint8Array): void {
     this.enqueue('ordinary', async (at, { cards }) => {
       const admitted = await cards.admit(member, bytes);
-      return admitted && { input: { type: 'card', at, card: admitted.fact }, card: admitted.card };
+      // О прежних авторах модуль не знает: строку под другой карточкой помнит чат.
+      if (!admitted || !this.chat.recognises(member, admitted.card)) return null;
+      return { input: { type: 'card', at, card: admitted.fact }, card: admitted.card };
     });
   }
 
@@ -399,7 +401,7 @@ export class ShellSession implements Session {
     for (const id of released.reverse())
       this.lane.release((at) => this.handle(at, (stamp, { inbox }) => inbox.released(id, stamp)));
     this.arm(live, task.input);
-    this.chat.settled();
+    this.chat.settled(task.input);
   }
 
   /** Подать вход. `null` — на нём модуль себя остановил: действия остановки исполнены, сеанс кончен. */

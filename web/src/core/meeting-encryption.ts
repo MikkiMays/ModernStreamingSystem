@@ -47,6 +47,10 @@ export interface EncryptionView {
   overflow: boolean;
 }
 
+/** Есть ли у устройства чем проверить других: без секрета «не проверен» — свойство встречи, а не событие. */
+export const verifies = ({ hasLink, telegram }: Pick<EncryptionState, 'hasLink' | 'telegram'>) =>
+  hasLink && !telegram;
+
 /** Что приложение даёт связке. */
 export interface EncryptionHost {
   /** Вернуться новой строкой: разобрать эту встречу и войти заново. Зовётся не больше раза на встречу. */
@@ -62,6 +66,9 @@ export interface MeetingKeys {
 export function encrypted(admission: Pick<Admission, 'snapshot'>): boolean {
   return typeof admission.snapshot?.e2ee === 'number';
 }
+
+/** Есть ли у шифрованной встречи чат: режим ей назвало ядро, создавая (Р-202), и за встречу он не меняется. */
+export const withChat = ({ snapshot }: Pick<Admission, 'snapshot'>): boolean => (snapshot?.e2ee ?? 0) >= 2;
 
 /** Сколько ждать связку: столько же сеанс медиа ждёт слоя. Дольше — соединение застряло, и ждать дальше нечего. */
 const LOAD_MS = 30_000;
@@ -137,6 +144,11 @@ export const encryptionDebug = (): EncryptionDebug | null =>
 type Offer = 'off' | 'optin' | 'default';
 /** Предлагает ли сервер новые шифрованные встречи. Он не сказал или сказал незнакомое — `off`; начатые идут и тогда. */
 export const encryptionOffered = new Store<Offer>('off');
+/**
+ * Будет ли чат в новой шифрованной встрече (Р-204) — тому, кто её создаёт. Сервер называет чат отдельно от самих встреч:
+ * обещать его можно, только когда он предлагает и то и другое.
+ */
+export const chatOffered = new Store(false);
 
 /**
  * Где шифрованные встречи проверены вживую (Р-197). Класс не судит, умеет ли браузер, — это решает запуск; он говорит, где
@@ -177,8 +189,9 @@ export function allowEncryption(): void {
 }
 
 /** Что сервер сказал о шифрованных встречах — каждым ответом о себе. */
-export function serverEncryption(mode: string | undefined): void {
+export function serverEncryption(mode: string | undefined, chat = false): void {
   encryptionOffered.set(mode === 'optin' || mode === 'default' ? mode : 'off');
+  chatOffered.set(chat && encryptionOffered.get() !== 'off');
   first();
 }
 
@@ -224,7 +237,8 @@ function check(): void {
         if (verdict.ok) {
           encryptionAbility.set('ok');
           window.removeEventListener('online', again);
-          return declareCaps('e2ee1');
+          // Второе слово — «и чат запечатает» (Р-202): умения у них одни, и проверка тоже.
+          return declareCaps('e2ee1 e2ee2');
         }
         // Приложения получают умение своими шагами, непроверенные классы браузеров — своими (Р-197): это не сбой.
         if (verdict.why !== 'kind' && verdict.why !== 'class') noteError(`E2EE_PROBE ${verdict.why}`);

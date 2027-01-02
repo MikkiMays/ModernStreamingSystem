@@ -9,7 +9,7 @@ import {
   readEnvelope,
   sealChat,
 } from '..';
-import type { Member, Ms, View } from '../state';
+import type { Input, Member, Ms, View } from '../state';
 import { Authors } from './authors';
 import type { Budget } from './budget';
 import type { Cards } from './cards';
@@ -19,7 +19,7 @@ import { toHex } from './hex';
 import type { Identity } from './identity';
 import type { ArrivedAboutChat } from './inbox';
 import { type KnownMessage, MessageKeys } from './messages';
-import type { Opened, Sealed, SessionChat } from './ports';
+import type { Author, Opened, Sealed, SessionChat } from './ports';
 import type { Vault } from './vault';
 
 /**
@@ -75,9 +75,16 @@ export class Chat implements SessionChat {
   private cancelWait: (() => void) | null = null;
   /** Наибольшее поколение, у которого есть предел отправки: его знает тот, кого в списке уже нет. */
   private limited = 0;
+  /** Последнее своё поколение, чей список пуст: ни его, ни прежних не знает никто, кроме меня. */
+  private nameless = 0;
+  /** На связи ли сокет — и разобран ли снимок, пришедший после его входа: без него, кто сейчас внутри, неизвестно. */
+  private online = false;
+  private counted = false;
   /** Последний израсходованный номер, последний принятый ядром и те, что отказаны, но не последние. */
   private last = 0;
   private taken = 0;
+  /** Наибольший, под которым здесь что-то запечатано: больших номеров не бывает. */
+  private issued = 0;
   private readonly refused = new Set<number>();
   private cancelBeat: (() => void) | null = null;
   private beatenAt: Ms = -Infinity;
@@ -124,7 +131,9 @@ export class Chat implements SessionChat {
    * Подписанное тело поколения, которое хранилище только что приняло: кого автор — я или другой — назвал получателями.
    */
   signed(author: Member, g: number, hids: Iterable<string>): void {
-    this.content.signed(author, g, hids);
+    const list = new Set(hids);
+    this.content.signed(author, g, list);
+    if (!list.size && this.live && author === bytesToUuid(this.live.identity.member)) this.nameless = g;
     this.told((exchange) => exchange.signed(author));
   }
 
@@ -140,6 +149,11 @@ export class Chat implements SessionChat {
   /** Карточка строки сейчас будет откреплена: сообщения её останутся. */
   leaving(member: Member): void {
     this.live?.authors.leaving(member);
+  }
+
+  /** Та ли это карточка, под которой строку здесь уже знают, — если знают. */
+  recognises(member: Member, card: Card): boolean {
+    return this.live?.authors.recognise(member, card) ?? true;
   }
 
   claim(member: Member, seq: number): void {
@@ -162,7 +176,10 @@ export class Chat implements SessionChat {
   }
 
   /** Вход модуля обработан: мог перемениться вид, а с ним — получатели и то, чего ждёт сообщение. */
-  settled(): void {
+  settled(input: Input): void {
+    if (input.type === 'socket') [this.online, this.counted] = [input.connected, false];
+    else if (input.type === 'gap') this.counted = false;
+    else if (input.type === 'snapshot') this.counted = this.online;
     this.live?.authors.noticed();
     if (this.cancelWait && !this.mustWait()) this.wake();
   }
@@ -215,13 +232,13 @@ export class Chat implements SessionChat {
   }
 
   settle(seq: number, fate: 'stored' | 'refused'): void {
-    if (!this.live || seq < 1 || seq > this.last) return;
+    if (!this.live || seq <= this.taken || seq > this.issued) return;
     if (fate === 'stored') {
-      if (seq <= this.taken) return;
-      this.taken = seq;
+      // Номер могли уже вернуть, а сообщение под ним всё же принято: второй раз он не пойдёт.
+      [this.taken, this.last] = [seq, Math.max(this.last, seq)];
       return this.beatSoon();
     }
-    if (seq <= this.taken) return;
+    if (seq > this.last) return;
     this.refused.add(seq);
     // Номер, за которым есть другие, не вернуть: останется пропуск. Но откажут и другим — вернутся все.
     while (this.refused.delete(this.last)) this.last--;
@@ -250,12 +267,11 @@ export class Chat implements SessionChat {
     return { missing };
   }
 
-  author(member: Member): { name: string; avatar: Uint8Array; linked: boolean; admitted: boolean } | null {
+  author(member: Member): Author | null {
     const authors = this.live?.authors;
     const card = authors?.card(member);
     if (!authors || !card) return null;
-    const [linked, admitted] = [authors.linked(member), authors.admitted(member)];
-    return { name: card.name, avatar: card.avatar.slice(), linked, admitted };
+    return { ...authors.named(card), avatar: card.avatar.slice(), admitted: authors.admitted(member) };
   }
 
   claimed(author: Member): number {
@@ -273,12 +289,16 @@ export class Chat implements SessionChat {
     const id = toHex((await chatMessageId(live.identity.room, envelope))!);
     const card = live.authors.card(author);
     const key = card && (await this.keyOf(live, author, card, { id, envelope, g }));
-    if (!key) return this.missed(author, { state: 'no-key', g });
+    if (!key) {
+      const early =
+        card && live.authors.accepted(author) && this.content.precedes(author, toHex(card.helloId), g);
+      return this.missed(author, early ? { state: 'no-key', g, early } : { state: 'no-key', g });
+    }
     try {
       const message = await openChat(key, card, envelope);
       if (!message) return { state: 'bad' };
       this.remember(live, id, { author, hello: toHex(card.helloId), g, key });
-      return { state: 'open', ...message };
+      return { state: 'open', ...message, by: live.authors.named(card) };
     } finally {
       key.fill(0);
     }
@@ -321,10 +341,24 @@ export class Chat implements SessionChat {
     this.host.turn(() => this.next());
   }
 
-  /** Шифратор ещё на поколении, которое знает ушедший или пропавший, — или не начал вовсе. Верно сразу после `tick`. */
+  /**
+   * Шифратор ещё на поколении, которое знает ушедший или пропавший, — или, наоборот, не знает никто; или не начал вовсе.
+   * Верно сразу после `tick`.
+   */
   private mustWait(): boolean {
-    const { hold, send } = this.host.view();
-    return hold || !send || send.active <= this.limited;
+    const { hold, send, rcp, tiles } = this.host.view();
+    if (hold || !send || send.active <= this.limited) return true;
+    if (send.active > this.nameless) return false;
+    return !this.counted || rcp.length > 0 || (tiles.length > 0 && !this.keepsHistory());
+  }
+
+  /**
+   * Сказанное ключом, которого не знает никто, прочтут потом только по ответу этого устройства, а отвечает оно тем, кого
+   * само проверило ссылкой. Проверять нечем — значит, пока здесь есть кого дождаться, такое сообщение не отправляют: его не
+   * прочёл бы никто и никогда. Поэтому сначала — кто внутри, а уже потом сообщение: за время без связи могли войти.
+   */
+  private keepsHistory(): boolean {
+    return !!this.live?.identity.linkProofKey;
   }
 
   /** Первое из ждущих — и по одному на задание: перед каждым свой `tick`, уход мог быть увиден только что. */
@@ -361,6 +395,7 @@ export class Chat implements SessionChat {
       }
       if (this.closed) return { ok: false, why: 'off' };
       this.last = message.seq;
+      this.issued = Math.max(this.issued, this.last);
       return { ok: true, envelope, seq: message.seq };
     } catch {
       if (!this.closed) this.host.count('chat_error');

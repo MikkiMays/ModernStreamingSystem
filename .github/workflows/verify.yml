@@ -91,6 +91,9 @@ jobs:
           PLAYWRIGHT_CHANNEL: msedge
           # В продукте показ один (R202); стенд проверяет два через настоящий SFU и недоступную кнопку у третьего.
           MAX_SCREENS: '2'
+          # Шифрованные встречи и чат в них: без этих двух слов ядро их не предлагает, и сценарии о них себя пропускают.
+          E2EE: optin
+          E2EE_CHAT: 'on'
         run: |
           try {
             .\scripts\start-local.ps1 -JavaHome $env:JAVA_HOME -SkipBuild -SkipWeb

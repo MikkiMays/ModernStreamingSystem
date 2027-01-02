@@ -13,7 +13,11 @@ vi.mock('./Stage', () => ({ Stage: () => <p>сцена</p>, AudioLayer: () => nu
 vi.mock('./StageOverlay', () => ({ StageOverlay: () => null }));
 vi.mock('./StageNotch', () => ({ StageNotch: () => null }));
 vi.mock('./CallDock', () => ({ CallDock: () => null }));
-vi.mock('./Sidebar', () => ({ Sidebar: ({ panel }: { panel: string }) => <p>панель: {panel}</p> }));
+const loadSealedChat = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('./Sidebar', () => ({
+  Sidebar: ({ panel }: { panel: string }) => <p>панель: {panel}</p>,
+  loadSealedChat,
+}));
 vi.mock('./MeetingHeader', () => ({ MeetingHeader: () => null }));
 vi.mock('./Invite', () => ({ Invite: () => null }));
 vi.mock('./Settings', () => ({ Settings: () => null }));
@@ -41,7 +45,7 @@ const names = ['Мама', 'Дима', 'Олег'];
 function open(
   encryption: ReturnType<typeof state> | null,
   onAgain?: () => void,
-  { e2ee = !!encryption, status = 'CONNECTED' } = {},
+  { mode = encryption ? 1 : 0, status = 'CONNECTED' } = {},
 ) {
   const media = new Store<Record<string, unknown>>({ status: 'connected', error: null, blocked: null });
   const store = <T,>(value: T) => new Store(value);
@@ -50,7 +54,7 @@ function open(
       roomId: 'room',
       participantId: 'me',
       credential: 'token',
-      snapshot: { e2ee: e2ee ? 1 : undefined },
+      snapshot: { e2ee: mode || undefined },
     },
     encryption: new Store(encryption),
     snapshot: store({
@@ -115,6 +119,14 @@ it('открытая встреча: сцена и ни одной плашки 
   expect(document.querySelector('.key-notices')).toBeNull();
 });
 
+it('часть чата приходит заранее — и только встрече, у которой он есть', () => {
+  open(null);
+  open(state());
+  expect(loadSealedChat).not.toHaveBeenCalled();
+  open(state(), undefined, { mode: 2 });
+  expect(loadSealedChat).toHaveBeenCalledOnce();
+});
+
 it('меня не впустили — вместо сцены экран ожидания, впустили — сцена', () => {
   const { meeting } = open(state({ hasLink: false, view: { overall: 'waiting', tiles: guests.view.tiles } }));
   expect(screen.getByRole('heading', { name: 'Ждём, пока вас впустят' })).toBeInTheDocument();
@@ -161,7 +173,7 @@ it.each<[string, ReturnType<typeof state> | null, string?]>([
   ['ключи возвращаются', state({ phase: 'rejoining', view: null })],
   ['модуль ключей не начал', null],
 ])('нет связи с сервером, %s — звука не обещает никто', (_, encryption, status) => {
-  const { meeting } = open(encryption, undefined, { e2ee: true, status });
+  const { meeting } = open(encryption, undefined, { mode: 1, status });
   act(() => meeting.control.state.set('recovering'));
   expect(banners()).toEqual([expect.stringMatching(/^Нет связи с сервером\./)]);
 });
