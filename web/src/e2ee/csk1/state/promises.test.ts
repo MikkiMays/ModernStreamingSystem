@@ -241,6 +241,25 @@ describe('договор: незнакомая запись (9)', () => {
     h.advance(1);
     expect(h.machine.view().warnings).toMatchObject([{ sender: row(1), hid: hidOf(9), reason: 'unknown' }]);
   });
+
+  it('строка вошла и ушла на глазах: карточку видели — срок её записи идёт с ухода, не видели — с первого взгляда', () => {
+    for (const [known, left] of [
+      [true, 0],
+      [false, 5000],
+    ] as const) {
+      const h = settled([1]);
+      h.feed(snapshotOf(2, [1, 9]));
+      if (known) h.feed(cardOf(9));
+      h.feed(snapshotOf(3, [1]));
+      // Секунда ухода — и ещё пять: у известной записи срок вышел раньше, чем её назвали.
+      h.advance(6000);
+      h.take('receive.set');
+      const from = h.now();
+      h.feed(keyOf(1, 2, { run: 1, to: [9] }));
+      const silent = h.take('receive.set').find(({ g }) => g === 2)!;
+      expect(silent.silentAt! - from, `known: ${known}`).toBe(left);
+    }
+  });
 });
 
 describe('договор: ключевой кадр (10)', () => {

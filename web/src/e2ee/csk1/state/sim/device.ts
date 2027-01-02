@@ -279,6 +279,7 @@ export class Device {
 
   onCard({ member, helloId, hid, proof, name }: Card): void {
     if (this.machine.verdict(member, helloId, hid) !== 'pin') return;
+    this.checks.onCard(this, hid);
     this.feed({ type: 'card', card: { member, helloId, hid, linked: this.linked && proof, name } });
   }
 

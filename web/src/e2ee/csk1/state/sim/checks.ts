@@ -17,6 +17,8 @@ class Witness {
   inside = new Set<Member>();
   /** Строка, бывшая внутри: с какого мига её нет; `null` — она внутри. */
   readonly absent = new Map<Member, Ms | null>();
+  /** Чьи карточки устройство видело: чья запись в списке, оно знает только о них. */
+  readonly cards = new Set<Hid>();
   /** Список последнего дошедшего тела отрезка. */
   readonly lists = new Map<string, { g: number; list: Hid[] }>();
   /** Когда список отрезка сверен последний раз. */
@@ -59,6 +61,10 @@ export class Checks {
       if (since === null && !witness.inside.has(member)) witness.absent.set(member, now);
   }
 
+  onCard(device: Device, hid: Hid): void {
+    this.witness(device).cards.add(hid);
+  }
+
   onBody(device: Device, { from, run, g, list }: KeyMessage): void {
     const { lists } = this.witness(device);
     const slot = `${from} ${run}`;
@@ -97,7 +103,10 @@ export class Checks {
     }
   }
 
-  /** Инвариант 16: каждая запись списка отрезка чиста или нечиста не дольше 5 с. */
+  /**
+   * Инвариант 16: каждая запись списка отрезка чиста или нечиста не дольше 5 с. У ушедшего срок идёт с ухода, а у записи,
+   * чьей карточки устройство не видело, — с первого взгляда на неё: чья она, ему знать неоткуда (`types.ts`, обещание 9).
+   */
   onFrameOpened(device: Device, { from, run, g }: Label): void {
     const { now } = this.world;
     const witness = this.witness(device);
@@ -108,7 +117,7 @@ export class Checks {
       if (hid === device.hid) continue;
       const member = rowOfHid(hid);
       const slot = `${from} ${hid}`;
-      const departedAt = witness.departedAt(member, now);
+      const departedAt = witness.cards.has(hid) ? witness.departedAt(member, now) : null;
       if (departedAt === null && witness.inside.has(member)) {
         witness.unclean.delete(slot);
         continue;

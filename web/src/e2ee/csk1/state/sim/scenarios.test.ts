@@ -239,6 +239,31 @@ describe('встреча: потери', () => {
     expect(devices[0]!.view().send!.active).toBeGreaterThan(active);
     meeting.expectAllHear(devices);
   });
+
+  each(
+    'карточки вошедшего не застал, а отправитель проспал его уход: чья запись в списке, узнать неоткуда',
+    (meeting) => {
+      const [sender, receiver, other] = gathered(meeting, 3) as [Device, Device, Device];
+      const { built } = sender.view().send!;
+      const guest = meeting.join({ linked: true });
+      // Строка в снимке уже есть, а карточка до ядра ещё не дошла — и пока дойдёт, связи нет уже у получателя.
+      guest.disconnect();
+      while (!receiver.view().tiles.some(({ member }) => member === guest.row)) meeting.run(10);
+      receiver.disconnect();
+      guest.connect();
+      while (sender.view().send!.active === built) meeting.run(10);
+      guest.leave();
+      sender.sleep(8000);
+      meeting.run(300);
+      receiver.connect();
+      // Карточку он спросит снова, а ответа нет, пока строка не забыта.
+      meeting.core.ignore(receiver.row, 2500);
+      meeting.run(7700);
+      // Проснувшись, он сначала отвечает на просьбу — тем поколением, где ушедший ещё назван.
+      meeting.run(8000);
+      meeting.expectAllHear([sender, receiver, other]);
+    },
+  );
 });
 
 /*
@@ -426,6 +451,19 @@ describe('модель сама себе не верит', () => {
     meeting.checks.onFrameSent(sender, stale);
     expect(meeting.faults()).toEqual([expect.stringContaining('knows')]);
     expect(leaver.row).toBe(row(1));
+  });
+
+  it('проверки видят нарушение: в списке ушедший, чью карточку видели, — срок ему идёт с ухода, а не с этого тела', () => {
+    const meeting = new Meeting(3, {});
+    const [leaver, sender, receiver] = gathered(meeting, 3) as [Device, Device, Device];
+    // Отправитель молчит: до этого тела нечистой его запись никто не видел.
+    sender.muted = true;
+    leaver.leave();
+    meeting.run(7000);
+    const label = { from: sender.row, run: 9, g: 9 };
+    meeting.checks.onBody(receiver, { ...label, helloId: '', list: [leaver.hid], hash: '' });
+    meeting.checks.onFrameOpened(receiver, label);
+    expect(meeting.faults()).toEqual([expect.stringContaining(`${leaver.hid} is unclean`)]);
   });
 
   it('проверки видят нарушение: пакет не тому, кто в списке', () => {
