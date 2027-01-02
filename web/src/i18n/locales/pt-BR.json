@@ -4492,6 +4492,7 @@
       }
     },
     "loops": "Pares de codecs verificados: {{ran}} de {{named}}.",
+    "cost": "Criptografia de um quadro de vídeo: {{mean}} ms em média, {{max}} ms no máximo.",
     "outcomes": {
       "pass": "Passou",
       "fail": "Não passou",
@@ -4515,16 +4516,21 @@
       "setsMemory": "O vídeo continua quando o codificador omite parâmetros",
       "delay": "A criptografia não atrasa a imagem",
       "afterEnd": "Depois da reunião, nada sai sem criptografia",
-      "packetization": "O tipo de H.264 inadequado nunca é escolhido"
+      "packetization": "O tipo de H.264 inadequado nunca é escolhido",
+      "naming": "Os quadros informam seu codec",
+      "gap": "Nenhum quadro passa antes de a criptografia começar"
     },
     "reasons": {
       "no-api": "este navegador não consegue criptografar quadros",
+      "old-api": "este navegador usa o método antigo de criptografia, aqui não há o que verificar",
       "no-codec": "falta o codec",
       "no-method": "este navegador não mede isso",
       "not-decoded": "o quadro trocado não foi exibido",
       "not-seen": "o que é verificado não aconteceu",
       "other-codec": "o navegador usou outro codec",
       "open-without-transform": "este navegador não se cala sozinho: o Cord encerra a conexão",
+      "unnamed": "os quadros não informam seu codec: é preciso uma versão mais nova do navegador ou do sistema",
+      "open-before-start": "este motor deixa quadros passarem sem criptografia até o worker entrar em execução",
       "error": "a verificação falhou no meio"
     },
     "entry": {

@@ -132,7 +132,8 @@
 }
 .e2ee-check__items li {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  /* Длинная причина переносится сама, а не теснит название. */
+  grid-template-columns: 24px minmax(0, 1fr) fit-content(56%);
   align-items: center;
   gap: var(--space-3);
   min-height: 44px;

@@ -33,6 +33,7 @@ const SUMMED = {
   'outbound-rtp': ['packetsSent', 'framesEncoded', 'framesSent', 'keyFramesEncoded', 'pliCount'],
   'inbound-rtp': [
     'packetsReceived',
+    'bytesReceived',
     'framesReceived',
     'framesDecoded',
     'framesDropped',
@@ -195,6 +196,8 @@ export class Loop {
   readonly refused: number[] = [];
   /** Когда поднимались новые воркеры. */
   readonly restarts: number[] = [];
+  /** Кто ждёт воркера ({@link ready}): `true` — поднялся новый, `false` — его не будет. */
+  private readonly waiting = new Set<(up: boolean) => void>();
   private readonly links: Link[] = [];
   private port: MessagePort | null = null;
   private generation = 0;
@@ -214,7 +217,10 @@ export class Loop {
         firstOpen: quiet,
         exhausted: quiet,
         noKey: quiet,
-        restarted: () => this.restarts.push(performance.now()),
+        restarted: () => {
+          this.restarts.push(performance.now());
+          this.tell(true);
+        },
         keyRefused: (_, generation) => this.refused.push(generation),
         keyFrame: (sender) => void orderKeyFrame(sender).catch(() => {}),
         unsupportedCodec: (_, codec) => this.unsupported.push(codec),
@@ -223,6 +229,7 @@ export class Loop {
         breach: (what) => {
           const row = Object.fromEntries(Object.entries(what).filter(([name]) => name !== 'end'));
           this.breaches.push({ at: performance.now(), what: row as BreachRow });
+          if (what.type === 'worker-lost') this.tell(false);
         },
       },
     });
@@ -237,6 +244,27 @@ export class Loop {
     worker.postMessage(null, [port2]);
     this.workers.push(worker);
     return worker;
+  }
+
+  private tell(up: boolean) {
+    for (const answer of this.waiting) answer(up);
+    this.waiting.clear();
+  }
+  /**
+   * Воркер работает. Ждут его так же, как во встрече (`ready()` в `meeting/media.ts`), и за тем же: пока он грузится, за
+   * кадры отвечает движок, а не шифр, — и страница показывала бы открытые кадры собственного изготовления. Отказ на
+   * вопрос о счётчиках — ещё не ответ: на место умершего воркера встаёт новый.
+   */
+  private async ready(): Promise<void> {
+    const up = await new Promise<boolean>((resolve) => {
+      if (this.breaches.some(({ what }) => what.type === 'worker-lost')) return resolve(false);
+      this.waiting.add(resolve);
+      this.cipher.stats().then(
+        () => resolve(true),
+        () => {},
+      );
+    });
+    if (!up) throw new Error('the worker has not come up');
   }
 
   /** Задать наблюдателю дело (`null` — не менять) и получить всё, что он заметил. */
@@ -279,9 +307,9 @@ export class Loop {
   }
 
   /**
-   * Собрать пару и дождаться соединения. `stranger` — приёмник, которому ключа не дали; `From` — отправитель, о котором
-   * шифр не знает: его кадры идут открытыми; `To` — такой же получатель: он ничего не откроет. `prefer` — что получатель
-   * ставит первым в своём ответе.
+   * Дождаться воркера, собрать пару и дождаться соединения. `stranger` — приёмник, которому ключа не дали; `From` —
+   * отправитель, о котором шифр не знает: его кадры идут открытыми; `To` — такой же получатель: он ничего не откроет.
+   * `prefer` — что получатель ставит первым в своём ответе.
    */
   async link(
     legs: readonly Leg[],
@@ -293,6 +321,7 @@ export class Loop {
     } & Ends = {},
   ): Promise<Link> {
     const { stranger = false, prefer, From, To } = options;
+    await this.ready();
     const config = this.cipher.rtcConfig({});
     const link = new Link(legs, From ? {} : config, To ? {} : config, { From, To });
     this.links.push(link);

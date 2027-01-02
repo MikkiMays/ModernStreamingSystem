@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { hex, unhex } from '../cfe1/bytes';
 import { layouts } from '../cfe1/codecs/index';
 import { sample } from '../cfe1/testing';
-import { bytesOf, frame, h264Key, vp9Delta, vp9Key } from '../media/testing';
+import { bytesOf, filling, frame, h264Key, vp9Delta, vp9Key, type TestFrame } from '../media/testing';
 import type { PipeOptions } from '../media/messages';
 import { FOREIGN_SETS } from './nals';
-import { FrameObserver } from './observer';
+import { FrameObserver, onRead } from './observer';
 
 const send: PipeOptions = { id: 1, role: 'send', media: 'video' };
 const receive: PipeOptions = { id: 2, role: 'receive', media: 'video' };
@@ -103,5 +103,47 @@ describe('наблюдатель проверки', () => {
     watch.tap(audio, one);
     expect(bytesOf(one)).toEqual(data);
     expect(watch.notes()[0]).toMatchObject({ codec: 'opus', keys: 0, first: null });
+  });
+
+  describe('называет ли кадр свой кодек', () => {
+    const audio: PipeOptions = { ...send, id: 3, media: 'audio' };
+    const namesOf = (options: PipeOptions, ...frames: TestFrame[]) => {
+      const watch = new FrameObserver();
+      for (const one of frames) watch.arrive(options, one);
+      return watch.notes()[0]?.names;
+    };
+    const [named, unnamed] = [frame('video/VP9', vp9Key()), frame(undefined, vp9Key(), { payloadType: 96 })];
+    it('видео — только именем: номера типа шифру мало', () => {
+      expect(namesOf(send, named, named)).toEqual({ frames: 2, unnamed: 0 });
+      expect(namesOf(receive, named, unnamed, named)).toEqual({ frames: 3, unnamed: 1 });
+    });
+    it('звук — именем или номером типа', () => {
+      const data = filling(1);
+      expect(namesOf(audio, frame('audio/opus', data))).toEqual({ frames: 1, unnamed: 0 });
+      expect(namesOf(audio, frame(undefined, data, { payloadType: 0 }))).toEqual({ frames: 1, unnamed: 0 });
+      expect(namesOf(audio, frame(undefined, data))).toEqual({ frames: 1, unnamed: 1 });
+    });
+    it('пустое заполнение — не кадр: имени у него никто не спрашивает', () => {
+      expect(namesOf(send, frame(undefined, new Uint8Array(0)))).toEqual({ frames: 0, unnamed: 0 });
+    });
+  });
+});
+
+describe('чтение потока', () => {
+  it('каждый кадр замечен раньше, чем его получит читатель, — и получит он тот же самый', async () => {
+    const frames = [frame('video/VP9', vp9Key()), frame(undefined, vp9Delta())];
+    const readable = new ReadableStream<TestFrame>({
+      start(controller) {
+        for (const one of frames) controller.enqueue(one);
+        controller.close();
+      },
+    });
+    const log: string[] = [];
+    onRead(readable, (one) => log.push(`seen ${frames.indexOf(one as TestFrame)}`));
+    const reader = readable.getReader();
+    for (let next = await reader.read(); !next.done; next = await reader.read())
+      log.push(`read ${frames.indexOf(next.value)}`);
+    expect(log).toEqual(['seen 0', 'read 0', 'seen 1', 'read 1']);
+    await reader.cancel();
   });
 });

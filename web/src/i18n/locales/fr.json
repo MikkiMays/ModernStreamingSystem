@@ -4492,6 +4492,7 @@
       }
     },
     "loops": "Paires de codecs vérifiées : {{ran}} sur {{named}}.",
+    "cost": "Chiffrement d’une image vidéo : {{mean}} ms en moyenne, {{max}} ms au plus.",
     "outcomes": {
       "pass": "Réussi",
       "fail": "Échec",
@@ -4515,16 +4516,21 @@
       "setsMemory": "La vidéo continue quand l’encodeur omet des paramètres",
       "delay": "Le chiffrement ne retarde pas l’image",
       "afterEnd": "Après la réunion, rien ne part sans chiffrement",
-      "packetization": "Le type de H.264 inadapté n’est jamais choisi"
+      "packetization": "Le type de H.264 inadapté n’est jamais choisi",
+      "naming": "Les images indiquent leur codec",
+      "gap": "Aucune image ne passe avant le démarrage du chiffrement"
     },
     "reasons": {
       "no-api": "ce navigateur ne sait pas chiffrer les images",
+      "old-api": "ce navigateur chiffre à l’ancienne méthode, rien à vérifier ici",
       "no-codec": "le codec manque",
       "no-method": "ce navigateur ne le mesure pas",
       "not-decoded": "l’image modifiée ne s’est pas affichée",
       "not-seen": "ce qui est vérifié ne s’est pas produit",
       "other-codec": "le navigateur a pris un autre codec",
       "open-without-transform": "ce navigateur ne se tait pas de lui-même : Cord arrête la connexion",
+      "unnamed": "les images n’indiquent pas leur codec : il faut une version plus récente du navigateur ou du système",
+      "open-before-start": "ce moteur laisse passer des images en clair tant que le worker n’est pas lancé",
       "error": "la vérification a échoué en cours de route"
     },
     "entry": {

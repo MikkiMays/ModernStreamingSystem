@@ -4404,6 +4404,7 @@
       }
     },
     "loops": "已检查的编解码器组合：{{ran}}/{{named}}。",
+    "cost": "加密一个画面帧：平均 {{mean}} 毫秒，最长 {{max}} 毫秒。",
     "outcomes": {
       "pass": "通过",
       "fail": "未通过",
@@ -4427,16 +4428,21 @@
       "setsMemory": "编码器省略参数时视频不中断",
       "delay": "加密不会延迟画面",
       "afterEnd": "会议结束后，未加密的内容不会发出",
-      "packetization": "不会选用不合适的 H.264 类型"
+      "packetization": "不会选用不合适的 H.264 类型",
+      "naming": "画面帧标明自己的编解码器",
+      "gap": "加密启动之前，没有画面帧通过"
     },
     "reasons": {
       "no-api": "此浏览器无法加密画面帧",
+      "old-api": "此浏览器使用旧的加密方式，这里无需检查",
       "no-codec": "缺少所需的编解码器",
       "no-method": "此浏览器不提供该测量",
       "not-decoded": "被替换的帧没有显示",
       "not-seen": "被检查的情况没有出现",
       "other-codec": "浏览器使用了其他编解码器",
       "open-without-transform": "此浏览器不会自行停止发送，由 Cord 中断连接",
+      "unnamed": "画面帧没有标明自己的编解码器，需要更新版本的浏览器或系统",
+      "open-before-start": "在 worker 启动之前，此引擎会让画面帧以明文通过",
       "error": "检查中途出错"
     },
     "entry": {

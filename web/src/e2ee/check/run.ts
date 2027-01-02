@@ -6,19 +6,24 @@ import {
   buildReport,
   codecChecks,
   combine,
+  gap,
   ITEMS,
   judge,
   longestPause,
   median,
   named,
+  naming,
+  noTimings,
   passedBy,
   type CodecNumbers,
   type Item,
   type ItemName,
+  type Names,
   type Report,
   type Verdict,
 } from './judge';
 import { singleNal } from '../media/sdp';
+import { measureGap } from './gap';
 import { listCases, sameCodec, type Case } from './cases';
 import { flowOf, Link, Loop, orderKeyFrame, sleep, until, type Flow, type Leg } from './loop';
 import { measureDelay, play, Source } from './source';
@@ -96,6 +101,10 @@ function ranAsNamed(legs: readonly Leg[], flows: Flows[], seen: Seen[] = []): bo
   });
   return same.includes(false) ? false : same.includes(null) ? null : true;
 }
+const listed = (codecs: Record<Media, RTCRtpCodec[]>) =>
+  Object.values(codecs).flatMap((list) =>
+    list.map(({ mimeType, sdpFmtpLine }) => [mimeType, sdpFmtpLine].filter(Boolean).join(' ')),
+  );
 const sum = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
 const round = (value: number) => Math.round(value * 100) / 100;
 
@@ -124,6 +133,8 @@ class Run {
   private cases: ReturnType<typeof listCases> = { video: [], audio: [], absent: [], singleNal: null };
   /** Петли пункта 4: сколько названо и сколько шло тем, чем названо. */
   private readonly named = { ran: 0, named: 0 };
+  /** Замеры шифра в тех же петлях. */
+  private readonly timings = noTimings();
   /** Другое окно: родные классы там никто не перехватывал. */
   private readonly frame = document.createElement('iframe');
   /** Идёт ли тон: нет — о слышимом судить нечем, и смотрят на принятое. */
@@ -137,6 +148,9 @@ class Run {
     this.environment = {
       userAgent: navigator.userAgent,
       cores: navigator.hardwareConcurrency,
+      // Память в гигабайтах, с округлением самого движка; говорят её не все.
+      memory: (navigator as { deviceMemory?: number }).deviceMemory ?? null,
+      screen: { width: screen.width, height: screen.height, ratio: devicePixelRatio },
       ...this.support,
       createEncodedStreams:
         typeof RTCRtpSender !== 'undefined' && 'createEncodedStreams' in RTCRtpSender.prototype,
@@ -162,9 +176,11 @@ class Run {
       await this.restarts();
       await this.item('guard', () => this.guard());
       await this.item('afterEnd', () => this.afterEnd());
+      // Последним: после преобразований на умерших воркерах в части движков срывается перезапуск из пунктов 10 и 14.
+      await this.item('gap', () => this.gap());
       signal?.throwIfAborted();
-      const { options, environment, items, named: loops } = this;
-      return buildReport({ quick: options.quick, environment, items, loops });
+      const { options, environment, items, named: loops, timings } = this;
+      return buildReport({ quick: options.quick, environment, items, loops, timings });
     } finally {
       this.free();
       this.frame.remove();
@@ -254,12 +270,15 @@ class Run {
   /** 1. */
   private async describe(): Promise<Result> {
     if (typeof RTCPeerConnection === 'undefined') return { outcome: 'skip', reason: 'no-api', data: null };
-    const both = (kind: 'audio' | 'video') => {
-      const receives = RTCRtpReceiver.getCapabilities(kind)?.codecs ?? [];
-      return (RTCRtpSender.getCapabilities(kind)?.codecs ?? []).filter(({ mimeType, sdpFmtpLine }) =>
-        receives.some((one) => one.mimeType === mimeType && one.sdpFmtpLine === sdpFmtpLine),
+    const offered = (end: typeof RTCRtpSender | typeof RTCRtpReceiver) => ({
+      video: end.getCapabilities('video')?.codecs ?? [],
+      audio: end.getCapabilities('audio')?.codecs ?? [],
+    });
+    const [send, receive] = [offered(RTCRtpSender), offered(RTCRtpReceiver)];
+    const both = (kind: Media) =>
+      send[kind].filter(({ mimeType, sdpFmtpLine }) =>
+        receive[kind].some((one) => one.mimeType === mimeType && one.sdpFmtpLine === sdpFmtpLine),
       );
-    };
     const capabilities = { video: both('video'), audio: both('audio') };
     const probe = new RTCPeerConnection();
     const { sender } = probe.addTransceiver('video', {
@@ -276,9 +295,8 @@ class Run {
     Object.assign(this.environment, this.methods, {
       layered,
       frameCallback: 'requestVideoFrameCallback' in HTMLVideoElement.prototype,
-      codecs: Object.values(capabilities).flatMap((list) =>
-        list.map(({ mimeType, sdpFmtpLine }) => [mimeType, sdpFmtpLine].filter(Boolean).join(' ')),
-      ),
+      // Порознь: телефоны принимают больше, чем отправляют.
+      codecs: { send: listed(send), receive: listed(receive) },
       absent: this.cases.absent,
       efficient: await Promise.all(
         this.cases.video.map(async ({ name, codec }) => ({
@@ -324,12 +342,20 @@ class Run {
     }
   }
 
-  /** 4, 5, 12, а у H.264 и H.265 — ещё 13, 15, 16 и 18. */
+  /** 20. */
+  private async gap(): Promise<Result> {
+    if (this.support.api !== 'script') return { outcome: 'skip', reason: 'old-api', data: null };
+    const data = await measureGap(() => this.legs());
+    return { ...gap(data.control, data.cases), data };
+  }
+
+  /** 4, 5, 12, 19, а у H.264 и H.265 — ещё 13, 15, 16 и 18. */
   private async codecs(): Promise<void> {
     this.start('codecs');
     if (!this.support.api) {
       for (const name of [
         'codecs',
+        'naming',
         'bypass',
         'order',
         'parameterSets',
@@ -371,8 +397,18 @@ class Run {
     });
     this.finish(
       'codecs',
-      total('verdict', { absent, loops: loops.map(({ passed: _, order: __, ...one }) => one) }),
+      total('verdict', {
+        absent,
+        loops: loops.map(({ passed: _, order: __, names: ___, ...one }) => one),
+      }),
     );
+    // Сорвавшаяся петля об именах ничего не говорит: провалом это было бы зря.
+    this.finish('naming', {
+      ...combine(
+        loops.map(({ names }) => naming(names?.flatMap(({ sender, receiver }) => [sender, receiver]) ?? [])),
+      ),
+      data: loops.map(({ codec, names = [] }) => ({ codec, tracks: names })),
+    });
     this.finish(
       'bypass',
       total(
@@ -429,6 +465,7 @@ class Run {
     const { notes } = await loop.observe();
     await loop.drain(link);
     const [flows, pipes] = [await link.flows(), await loop.pipes()];
+    const noteOf = ({ id }: { id: number }) => notes.find((one) => one.id === id);
     const rows = legs.map(({ track, layers }, i) => {
       const { sent, received } = flows[i]!;
       const spatial = Number(layers?.[1] ?? 1);
@@ -453,9 +490,11 @@ class Run {
       const flow = isVideo
         ? { sent: sent.framesSent ?? 0, received: received.framesReceived ?? 0 }
         : { sent: sent.packetsSent ?? 0, received: received.packetsReceived ?? 0 };
-      const note = (id: number) => notes.find((one) => one.id === id);
+      const media = track.kind as Media;
+      this.timings.seal[media].push(send.seal);
+      this.timings.open[media].push(receive.open);
       return {
-        media: track.kind,
+        media,
         ...judge({
           ...codecChecks(numbers),
           heard: isVideo || this.played(received, link.receivers[i]!) > 0,
@@ -467,17 +506,22 @@ class Run {
         engine: { sent, received },
         send,
         receive,
-        note: { sender: note(pipes[i]!.send.id), receiver: note(pipes[i]!.receive.id)?.psets },
+        note: { sender: noteOf(pipes[i]!.send), receiver: noteOf(pipes[i]!.receive)?.psets },
       };
     });
     const { breaches } = loop;
     const data = rows.map(({ passed: _, order: __, ...row }) => row);
-    const seen = pipes.map(({ send, receive }) =>
-      [send, receive].map(({ id }) => notes.find((one) => one.id === id)?.codec ?? null),
-    );
+    const seen = pipes.map(({ send, receive }) => [send, receive].map((end) => noteOf(end)?.codec ?? null));
+    const unseen: Names = { frames: 0, unnamed: 0 };
+    const names = pipes.map(({ send, receive }) => ({
+      media: send.media,
+      sender: noteOf(send)?.names ?? unseen,
+      receiver: noteOf(receive)?.names ?? unseen,
+    }));
     const same = ranAsNamed(legs, flows, seen);
     return {
       same,
+      names,
       ran: ranBy(flows, seen),
       delay: delay && { median: median(delay), decoder: flows[0]!.received.implementation ?? null, same },
       verdict: {

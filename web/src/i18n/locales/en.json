@@ -4448,6 +4448,7 @@
       }
     },
     "loops": "Codec pairs checked: {{ran}} of {{named}}.",
+    "cost": "Encrypting a video frame: {{mean}} ms on average, {{max}} ms at the longest.",
     "outcomes": {
       "pass": "Passed",
       "fail": "Failed",
@@ -4471,16 +4472,21 @@
       "setsMemory": "Video keeps going when the encoder skips parameters",
       "delay": "Encryption does not delay the picture",
       "afterEnd": "After the meeting, nothing goes out unencrypted",
-      "packetization": "The wrong kind of H.264 is never picked"
+      "packetization": "The wrong kind of H.264 is never picked",
+      "naming": "Frames name their codec",
+      "gap": "No frame gets through before encryption starts"
     },
     "reasons": {
       "no-api": "this browser cannot encrypt frames",
+      "old-api": "this browser encrypts the older way, so there is nothing to check here",
       "no-codec": "the codec is missing",
       "no-method": "this browser does not measure it",
       "not-decoded": "the swapped frame was not shown",
       "not-seen": "what it checks did not happen",
       "other-codec": "the browser used another codec",
       "open-without-transform": "this browser does not stay silent, so Cord stops the connection",
+      "unnamed": "frames do not name their codec: a newer version of the browser or system is needed",
+      "open-before-start": "this engine lets frames through unencrypted until the worker is running",
       "error": "the check broke off"
     },
     "entry": {

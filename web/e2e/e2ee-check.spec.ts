@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import type { Item, Report } from '../src/e2ee/check/judge';
+import type { GapCase, Item, Names, Report } from '../src/e2ee/check/judge';
 
 /**
  * Самопроверка шифрования (`/e2ee-check`): два соединения на одной странице, настоящие кодировщики и декодеры браузера,
@@ -40,8 +40,8 @@ test('страница доходит до итога, и кадры сходя�
 
   const text = await page.evaluate(() => (window as unknown as { copied: string }).copied);
   const report = JSON.parse(text) as Report;
-  expect(report).toMatchObject({ v: 1, quick: true });
-  expect(report.items.map(({ id }) => id)).toEqual(Array.from({ length: 18 }, (_, i) => i + 1));
+  expect(report).toMatchObject({ v: 2, quick: true });
+  expect(report.items.map(({ id }) => id)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
   const item = (name: Item['name']) => report.items.find((one) => one.name === name)!;
   const said = (name: Item['name']) => `${name}: ${JSON.stringify(item(name))}`;
 
@@ -86,6 +86,54 @@ test('страница доходит до итога, и кадры сходя�
       expect(numbers.auth + numbers.malformed, where).toBe(0);
     }
   }
+
+  // Каждая петля видела кадры с обеих сторон, и все они названы.
+  const naming = item('naming');
+  expect(naming.outcome, said('naming')).toBe('pass');
+  const named = naming.data as {
+    codec: string;
+    tracks: { media: string; sender: Names; receiver: Names }[];
+  }[];
+  expect(named.map(({ codec }) => codec)).toEqual(loops.map(({ codec }) => codec));
+  for (const { codec, tracks } of named) {
+    expect(tracks.map(({ media }) => media).sort(), codec).toEqual(['audio', 'video']);
+    for (const { sender, receiver } of tracks)
+      for (const { frames, unnamed } of [sender, receiver]) {
+        expect(frames, said('naming')).toBeGreaterThan(0);
+        expect(unnamed, said('naming')).toBe(0);
+      }
+  }
+
+  // Рядом, без преобразований, шло всё — а с ними и с неработающим воркером не прошло ничего.
+  const gap = item('gap');
+  expect(gap.outcome, said('gap')).toBe('pass');
+  const { cases } = gap.data as { cases: GapCase[] };
+  expect(cases.map(({ end, worker }) => `${end} ${worker}`)).toEqual([
+    'send loading',
+    'send dead',
+    'receive loading',
+    'receive dead',
+  ]);
+
+  // Во что обошёлся шифр: по сторонам и видам, числа — те же, что у самих петель.
+  for (const side of ['seal', 'open'] as const)
+    for (const media of ['video', 'audio'] as const) {
+      const { frames, meanMs, maxMs, slow } = report.cost[side][media];
+      const where = `${side} ${media}: ${JSON.stringify(report.cost)}`;
+      expect(frames, where).toBeGreaterThan(50);
+      expect(meanMs, where).toBeGreaterThanOrEqual(0);
+      expect(maxMs, where).toBeGreaterThanOrEqual(meanMs!);
+      // Сколько медленных ещё терпимо, решает пункт 4; на занятой машине доля гуляет.
+      expect(slow, where).toBeLessThanOrEqual(frames);
+    }
+  await expect(page.getByRole('status')).toContainText('Шифрование кадра видео: в среднем');
+
+  const { codecs, screen } = report.environment as {
+    codecs: Record<'send' | 'receive', string[]>;
+    screen: Record<'width' | 'height' | 'ratio', number>;
+  };
+  for (const list of [codecs.send, codecs.receive]) expect(list.join()).toMatch(/video\/VP8.*audio\/opus/);
+  expect(Math.min(screen.width, screen.height, screen.ratio)).toBeGreaterThan(0);
 
   // Пропущенное этот браузер либо не умеет вовсе — либо сказано «проверено не всё».
   const verdict = !report.ok ? 'Есть замечания' : report.whole ? 'Всё в порядке' : 'Проверено не всё';

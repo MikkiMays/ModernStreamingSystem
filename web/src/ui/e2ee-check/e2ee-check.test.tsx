@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Item, Report } from '../../e2ee/check/judge';
+import type { Cost, Item, Report } from '../../e2ee/check/judge';
 import type { RunOptions } from '../../e2ee/check/run';
 import { E2eeCheck } from './E2eeCheck';
 
@@ -32,12 +32,19 @@ const item = (id: number, name: Item['name'], rest: Partial<Item> = {}): Item =>
   data: null,
   ...rest,
 });
-const report = (ok: boolean, loops = { ran: 6, named: 6 }, whole = true): Report => ({
-  v: 1,
+const NONE: Cost = { frames: 0, meanMs: null, maxMs: null, slow: 0 };
+const report = (
+  ok: boolean,
+  loops = { ran: 6, named: 6 },
+  whole = true,
+  video: Cost = { frames: 900, meanMs: 0.214, maxMs: 3.5, slow: 0 },
+): Report => ({
+  v: 2,
   quick: false,
   ok,
   whole,
   loops,
+  cost: { seal: { video, audio: NONE }, open: { video: NONE, audio: NONE } },
   environment: {},
   items: [item(1, 'environment')],
 });
@@ -94,6 +101,37 @@ it('всё в порядке — итог словами, отчёт копир�
   expect(JSON.parse(written.mock.calls[0]![0])).toEqual(report(true));
   expect(screen.getByRole('button', { name: 'Отчёт скопирован' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Проверить ещё раз' })).toBeEnabled();
+});
+
+it('во что шифр обошёлся — одной строкой; не мерили — и строки нет', async () => {
+  render(<E2eeCheck />);
+  start();
+  await act(async () => last().end.resolve(report(true)));
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Шифрование кадра видео: в среднем 0,21 мс, дольше всего 3,5 мс.',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Проверить ещё раз' }));
+  await act(async () => last().end.resolve(report(true, undefined, true, NONE)));
+  expect(screen.getByRole('status')).toHaveTextContent('Всё в порядке');
+  expect(screen.getByRole('status')).not.toHaveTextContent('мс');
+});
+
+it('провал, причину которого человеку можно назвать, назван; прочие — как были', async () => {
+  render(<E2eeCheck />);
+  start();
+  act(() => {
+    last().options.onItem?.(item(19, 'naming', { outcome: 'fail', reason: 'unnamed' }));
+    last().options.onItem?.(item(20, 'gap', { outcome: 'fail', reason: 'open-before-start' }));
+    last().options.onItem?.(item(4, 'codecs', { outcome: 'fail', reason: 'error' }));
+  });
+  const row = (name: string) => screen.getByText(name).closest('li')!;
+  expect(row('Кадры называют свой кодек')).toHaveTextContent(
+    'кадры не называют свой кодек — нужна более новая версия браузера или системы',
+  );
+  expect(row('До запуска шифрования кадры не проходят')).toHaveTextContent(
+    'этот движок пропускает кадры открыто, пока воркер не запущен',
+  );
+  expect(row('Каждый кодек — туда и обратно')).toHaveTextContent(/Не сошлось$/);
 });
 
 it('браузер взял не те кодеки — это не «всё в порядке», и сказано, сколько проверено', async () => {

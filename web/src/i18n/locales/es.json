@@ -4492,6 +4492,7 @@
       }
     },
     "loops": "Pares de códecs comprobados: {{ran}} de {{named}}.",
+    "cost": "Cifrado de un fotograma de vídeo: {{mean}} ms de media, {{max}} ms como máximo.",
     "outcomes": {
       "pass": "Correcto",
       "fail": "Con fallos",
@@ -4515,16 +4516,21 @@
       "setsMemory": "El vídeo sigue aunque el codificador omita parámetros",
       "delay": "El cifrado no retrasa la imagen",
       "afterEnd": "Después de la reunión, nada sale sin cifrar",
-      "packetization": "Nunca se elige el tipo de H.264 que no sirve"
+      "packetization": "Nunca se elige el tipo de H.264 que no sirve",
+      "naming": "Los fotogramas indican su códec",
+      "gap": "Ningún fotograma pasa antes de que empiece el cifrado"
     },
     "reasons": {
       "no-api": "este navegador no puede cifrar fotogramas",
+      "old-api": "este navegador cifra con el método anterior, aquí no hay nada que comprobar",
       "no-codec": "falta el códec",
       "no-method": "este navegador no lo mide",
       "not-decoded": "el fotograma alterado no se mostró",
       "not-seen": "lo que se comprueba no llegó a ocurrir",
       "other-codec": "el navegador usó otro códec",
       "open-without-transform": "este navegador no calla por sí solo: Cord detiene la conexión",
+      "unnamed": "los fotogramas no indican su códec: hace falta una versión más reciente del navegador o del sistema",
+      "open-before-start": "este motor deja pasar fotogramas sin cifrar hasta que el worker está en marcha",
       "error": "la comprobación falló"
     },
     "entry": {

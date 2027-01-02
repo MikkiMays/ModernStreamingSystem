@@ -4448,6 +4448,7 @@
       }
     },
     "loops": "Geprüfte Codec-Paare: {{ran}} von {{named}}.",
+    "cost": "Ein Videoframe verschlüsseln: im Schnitt {{mean}} ms, höchstens {{max}} ms.",
     "outcomes": {
       "pass": "Bestanden",
       "fail": "Nicht bestanden",
@@ -4471,16 +4472,21 @@
       "setsMemory": "Video läuft weiter, wenn der Encoder Parameter auslässt",
       "delay": "Verschlüsselung verzögert das Bild nicht",
       "afterEnd": "Nach dem Meeting geht nichts unverschlüsselt hinaus",
-      "packetization": "Die unpassende Art von H.264 wird nie gewählt"
+      "packetization": "Die unpassende Art von H.264 wird nie gewählt",
+      "naming": "Frames nennen ihren Codec",
+      "gap": "Kein Frame kommt durch, bevor die Verschlüsselung läuft"
     },
     "reasons": {
       "no-api": "dieser Browser kann keine Frames verschlüsseln",
+      "old-api": "dieser Browser verschlüsselt auf die ältere Art, hier gibt es nichts zu prüfen",
       "no-codec": "der Codec fehlt",
       "no-method": "dieser Browser misst das nicht",
       "not-decoded": "der ausgetauschte Frame wurde nicht gezeigt",
       "not-seen": "das zu Prüfende ist nicht eingetreten",
       "other-codec": "der Browser hat einen anderen Codec genommen",
       "open-without-transform": "dieser Browser schweigt nicht von selbst, Cord beendet die Verbindung",
+      "unnamed": "die Frames nennen ihren Codec nicht: eine neuere Version des Browsers oder Systems ist nötig",
+      "open-before-start": "diese Engine lässt Frames unverschlüsselt durch, solange der Worker nicht läuft",
       "error": "die Prüfung ist abgebrochen"
     },
     "entry": {

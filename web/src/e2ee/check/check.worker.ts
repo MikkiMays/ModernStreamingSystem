@@ -1,5 +1,6 @@
-import { startWorker, type WorkerScope } from '../media/engine';
-import { FrameObserver, type ObserverMode, type PipeNote } from './observer';
+import { startWorker, type Transformer, type WorkerScope } from '../media/engine';
+import type { PipeOptions, ToWorker } from '../media/messages';
+import { FrameObserver, onRead, type ObserverMode, type PipeNote } from './observer';
 
 /**
  * Воркер страницы самопроверки: боевой шифрователь (`startWorker`), за кадрами которого смотрят. Во встречах его нет.
@@ -21,8 +22,17 @@ const { RTCRtpScriptTransformer: Transformer } = self as unknown as {
 };
 const has = (method: string) => Transformer !== undefined && method in Transformer.prototype;
 
-// Слушатель поставлен раньше, чем `startWorker` назначит свой `onmessage`, — поэтому порт до него не доходит.
-addEventListener('message', (event) => {
+const watch = (readable: Transformer['readable'], options: PipeOptions) =>
+  onRead(readable, (frame) => observer.arrive(options, frame));
+
+// Слушатели поставлены раньше, чем `startWorker` назначит свои `onmessage` и `onrtctransform`: порт до него не доходит, а
+// потоки кадров он получает уже под наблюдением.
+addEventListener('rtctransform', (event) => {
+  const { transformer } = event as unknown as { transformer: Transformer };
+  watch(transformer.readable, transformer.options!);
+});
+addEventListener('message', (event: MessageEvent<ToWorker | null>) => {
+  if (event.data?.t === 'streams') watch(event.data.readable, event.data);
   const [port] = event.ports;
   if (!port) return;
   event.stopImmediatePropagation();

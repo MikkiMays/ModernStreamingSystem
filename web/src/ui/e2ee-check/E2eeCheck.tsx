@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Minus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CHECKED, classStanding, devEncryption, setDevEncryption } from '../../core/meeting-encryption';
-import type { Item, ItemName, Outcome, Report } from '../../e2ee/check/judge';
+import type { Item, ItemName, Outcome, Reason, Report } from '../../e2ee/check/judge';
 import { runCheck } from '../../e2ee/check/run';
+import { locale } from '../../i18n';
 import { layerClassOf } from '../../media/layer-class';
 import { Button, Switch } from '../kit';
 import { Logo } from '../primitives';
@@ -16,6 +17,7 @@ const ORDER: readonly ItemName[] = [
   'vectors',
   'closedFailure',
   'codecs',
+  'naming',
   'bypass',
   'order',
   'parameterSets',
@@ -30,8 +32,11 @@ const ORDER: readonly ItemName[] = [
   'sendKey',
   'guard',
   'afterEnd',
+  'gap',
 ];
 const ICONS = { pass: Check, fail: X, skip: Minus } satisfies Record<Outcome, unknown>;
+/** Провалы, о которых сказано своими словами: человек поймёт их и без отчёта. */
+const TOLD: readonly (Reason | undefined)[] = ['unnamed', 'open-before-start'];
 type State = 'idle' | 'running' | 'done' | 'broken';
 
 /**
@@ -87,6 +92,9 @@ export function E2eeCheck() {
   };
 
   const running = state === 'running';
+  // На странице — только шифрование видео; расшифровка и звук — в отчёте.
+  const { meanMs = null, maxMs = null } = report?.cost.seal.video ?? {};
+  const ms = new Intl.NumberFormat(locale(t), { maximumFractionDigits: 2 });
   // О том, что не проверено, «всё в порядке» не скажешь.
   const verdict =
     state === 'broken' ? 'broken' : report && (!report.ok ? 'issues' : report.whole ? 'ok' : 'partial');
@@ -149,6 +157,9 @@ export function E2eeCheck() {
               <h2>{t(($) => $.e2eeCheck.verdicts[verdict].title)}</h2>
               <p>{t(($) => $.e2eeCheck.verdicts[verdict].text)}</p>
               {report && report.loops.named > 0 && <p>{t(($) => $.e2eeCheck.loops, report.loops)}</p>}
+              {meanMs !== null && maxMs !== null && (
+                <p>{t(($) => $.e2eeCheck.cost, { mean: ms.format(meanMs), max: ms.format(maxMs) })}</p>
+              )}
             </>
           )}
         </div>
@@ -176,7 +187,7 @@ export function E2eeCheck() {
                 <span>{t(($) => $.e2eeCheck.items[name])}</span>
                 {item && (
                   <span className="e2ee-check__outcome">
-                    {item.outcome === 'skip' && item.reason
+                    {item.reason && (item.outcome === 'skip' || TOLD.includes(item.reason))
                       ? t(($) => $.e2eeCheck.reasons[item.reason!])
                       : t(($) => $.e2eeCheck.outcomes[item.outcome])}
                   </span>
