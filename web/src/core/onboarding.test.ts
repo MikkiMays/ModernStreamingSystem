@@ -45,10 +45,10 @@ describe('onboarding', () => {
 });
 
 describe('tourSteps', () => {
-  it('walks the real buttons in order and stays within five steps', () => {
+  it('walks the real buttons in order and stays within six steps', () => {
     const all = tourSteps(() => true);
     expect(all.length).toBeGreaterThanOrEqual(3);
-    expect(all.length).toBeLessThanOrEqual(5);
+    expect(all.length).toBeLessThanOrEqual(6);
     expect(all[0]).toBe('create');
     expect(TOUR).toContain('menu');
   });
@@ -58,8 +58,27 @@ describe('tourSteps', () => {
     const phone = tourSteps((id) => ['create', 'join', 'menu'].includes(id));
     expect(phone).toEqual(['create', 'join', 'menu']);
     // Стол: меню нет, есть сами кнопки.
-    const desk = tourSteps((id) => id !== 'menu');
+    const desk = tourSteps((id) => id !== 'menu' && id !== 'sealed');
     expect(desk).toEqual(['create', 'join', 'favorites', 'settings', 'help']);
+  });
+
+  it('плита «Шифрованная встреча» на экране — шаг сразу за «Новой встречей», и остальные на месте (Р-210)', () => {
+    expect(tourSteps((id) => id !== 'menu')).toEqual([
+      'create',
+      'sealed',
+      'join',
+      'favorites',
+      'settings',
+      'help',
+    ]);
+  });
+
+  it('узко, с бургером, знакомство прежнее: без шага о ней', () => {
+    expect(tourSteps((id) => ['create', 'sealed', 'join', 'menu'].includes(id))).toEqual([
+      'create',
+      'join',
+      'menu',
+    ]);
   });
 
   it('has nothing to show when the main buttons are not there', () => {

@@ -20,6 +20,8 @@ export interface CoachmarkProps {
   children: ReactNode;
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
+  /** Держаться своей стороны: не помещается — заехать на кнопку, а не встать с другой, где соседи. */
+  stay?: boolean;
   /** «2 из 5» — для шага знакомства. */
   progress?: string;
   /** Главное действие: «Далее», «Готово», «Понятно». */
@@ -38,6 +40,7 @@ export function Coachmark({
   children,
   side = 'bottom',
   align = 'center',
+  stay = false,
   progress,
   action,
   onAction,
@@ -81,6 +84,7 @@ export function Coachmark({
           align={align}
           sideOffset={12}
           collisionPadding={12}
+          collisionAvoidance={stay ? { side: 'shift', align: 'shift', fallbackAxisSide: 'none' } : undefined}
         >
           <Popover.Popup className="ui-coachmark" initialFocus={settle} finalFocus={false}>
             <Popover.Arrow className="ui-coachmark__arrow" />

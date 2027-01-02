@@ -11,6 +11,10 @@ import AxeBuilder from '@axe-core/playwright';
 test.use({ storageState: { cookies: [], origins: [] } });
 
 const tip = (page: Page, title: string) => page.getByRole('dialog', { name: title });
+/**
+ * Плита «Шифрованная встреча» (Р-210) — там, где сервер такие встречи предлагает; с ней шагов шесть, без неё пять.
+ */
+const SEALED = 'Шифрованная встреча';
 
 test('a fresh profile walks the tour once, and «Пройти обучение» brings it back', async ({ page }) => {
   test.setTimeout(90000);
@@ -20,21 +24,20 @@ test('a fresh profile walks the tour once, and «Пройти обучение»
 
   const first = tip(page, 'Новая встреча');
   await expect(first).toBeVisible();
-  await expect(first).toContainText('1 из 5');
+  const plate = page.getByRole('button', { name: SEALED, exact: true });
+  await expect(first).toContainText(/1 из [56]/);
+  const total = /1 из 6/.test(await first.innerText()) ? 6 : 5;
+  if (total === 6) await expect(plate).toBeVisible();
+  const titles = [...(total === 6 ? [SEALED] : []), 'Вас пригласили?', 'Избранное', 'Настройки', 'Поддержка'];
   // Подсказка у настоящей кнопки: та подсвечена, а страница под подсказкой живая.
   await expect(page.locator('[data-coachmark-target]')).toHaveAttribute('data-tour', 'create');
   expect(
     (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze()).violations,
   ).toEqual([]);
 
-  for (const [title, step] of [
-    ['Вас пригласили?', '2 из 5'],
-    ['Избранное', '3 из 5'],
-    ['Настройки', '4 из 5'],
-    ['Поддержка', '5 из 5'],
-  ] as const) {
+  for (const [index, title] of titles.entries()) {
     await page.getByRole('button', { name: 'Далее' }).click();
-    await expect(tip(page, title)).toContainText(step);
+    await expect(tip(page, title)).toContainText(`${index + 2} из ${total}`);
   }
   await page.getByRole('button', { name: 'Готово' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -49,7 +52,7 @@ test('a fresh profile walks the tour once, and «Пройти обучение»
   // «Пройти обучение» — снова с первого шага, окно настроек закрывается само.
   await page.getByRole('button', { name: 'О программе' }).click();
   await page.getByRole('button', { name: 'Пройти обучение' }).click();
-  await expect(tip(page, 'Новая встреча')).toContainText('1 из 5');
+  await expect(tip(page, 'Новая встреча')).toContainText((await plate.isVisible()) ? '1 из 6' : '1 из 5');
   await page.getByRole('button', { name: 'Пропустить' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });

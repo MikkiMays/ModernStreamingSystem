@@ -104,6 +104,7 @@ export function HomeEntry({
           <button
             type="button"
             className="home-entry__sealed"
+            data-tour={held ? undefined : 'sealed'}
             data-place={place}
             aria-hidden={held || undefined}
             aria-labelledby={`${id}-sealed`}

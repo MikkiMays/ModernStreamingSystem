@@ -4230,6 +4230,10 @@
         "title": "Neues Meeting",
         "text": "Erstell ein Meeting mit einem Klick — Code und Einladungslink bekommst du sofort."
       },
+      "sealed": {
+        "title": "Verschlüsseltes Meeting",
+        "text": "Ton, Video, Bildschirmfreigabe und Chat hören und sehen nur die Teilnehmer: Nicht einmal unser Server kann sie entschlüsseln."
+      },
       "join": {
         "title": "Wurdest du eingeladen?",
         "text": "Füg hier den neunstelligen Code oder den Einladungslink ein."

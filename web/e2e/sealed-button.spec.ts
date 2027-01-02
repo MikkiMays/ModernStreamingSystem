@@ -30,8 +30,13 @@ interface Server {
 }
 
 /** Ядро подменено и о себе ещё молчит; `kept` — чем оно ответило на этом устройстве в прошлый раз. */
-async function server(context: BrowserContext, page: Page, kept?: string): Promise<Server> {
-  const scene = { login: false, me: null, quiet: true };
+async function server(
+  context: BrowserContext,
+  page: Page,
+  kept?: string,
+  { tour = false } = {},
+): Promise<Server> {
+  const scene = { login: false, me: null, quiet: true, tour };
   await prepare(context, scene);
   if (kept)
     await context.addInitScript(([key, value]) => localStorage.setItem(key!, value!), [OFFER, kept] as const);
@@ -70,8 +75,13 @@ async function server(context: BrowserContext, page: Page, kept?: string): Promi
 }
 
 /** Главная открыта — вкладка уже подключена к серверу, — а о себе он ещё молчит. */
-async function home(context: BrowserContext, page: Page, kept?: string): Promise<Server> {
-  const core = await server(context, page, kept);
+async function home(
+  context: BrowserContext,
+  page: Page,
+  kept?: string,
+  options?: { tour?: boolean },
+): Promise<Server> {
+  const core = await server(context, page, kept, options);
   await page.goto('/');
   await expect(entry(page)).toBeVisible({ timeout: 25000 });
   // Карточки въезжают на место при загрузке: мерить — когда встали.
@@ -237,5 +247,107 @@ test.describe('какую плиту нажали, такую встречу и 
       await expect(page.getByRole('alert')).toContainText('Встреча не начата');
     }
     expect(core.asked).toEqual([]);
+  });
+});
+
+/**
+ * Знакомство не закрывает ту плиту, о которой сейчас не говорит: его первая карточка вставала под «Новой встречей» — ровно
+ * на «Шифрованную». Мерим прямоугольники, когда карточка доехала.
+ */
+test.describe('знакомство на первом заходе', () => {
+  const card = (page: Page, title: string) => page.getByRole('dialog', { name: title, exact: true });
+  const next = (page: Page) => page.getByRole('button', { name: 'Далее', exact: true }).click();
+
+  async function clear(page: Page, title: string, of: Record<string, Locator>) {
+    await expect(card(page, title)).toBeVisible();
+    await card(page, title).evaluate((popup) =>
+      Promise.all(popup.getAnimations({ subtree: true }).map((motion) => motion.finished)),
+    );
+    const over = (await card(page, title).boundingBox())!;
+    expect(over.y, 'карточка в окне целиком').toBeGreaterThanOrEqual(0);
+    expect(over.y + over.height, 'карточка в окне целиком').toBeLessThanOrEqual(page.viewportSize()!.height);
+    for (const [name, target] of Object.entries(of)) {
+      const box = (await target.boundingBox())!;
+      const apart =
+        over.x + over.width <= box.x ||
+        box.x + box.width <= over.x ||
+        over.y + over.height <= box.y ||
+        box.y + box.height <= over.y;
+      expect(apart, `«${title}» не закрывает: ${name}`).toBe(true);
+    }
+  }
+
+  for (const [width, height] of [
+    [1024, 900],
+    [1280, 900],
+    [1440, 900],
+    [1024, 700],
+    [1280, 700],
+  ] as const)
+    for (const kept of ['optin', undefined])
+      test(`${width}×${height}, ${kept ? 'плита на экране' : 'место под неё'}`, async ({ context, page }) => {
+        await page.setViewportSize({ width, height });
+        await home(context, page, kept, { tour: true });
+        const entrance = { 'поле кода': code(page), Присоединиться: join(page) };
+        await clear(page, 'Новая встреча', { 'место «Шифрованной»': room(page), ...entrance });
+        await expect(card(page, 'Новая встреча')).toContainText(kept ? '1 из 6' : '1 из 5');
+        await next(page);
+        if (kept) {
+          await clear(page, 'Шифрованная встреча', { 'синяя плита': open(page), ...entrance });
+          await expect(card(page, 'Шифрованная встреча')).toContainText('2 из 6');
+          await expect(sealed(page)).toHaveAttribute('data-coachmark-target');
+          await next(page);
+        }
+        await clear(page, 'Вас пригласили?', {
+          'синяя плита': open(page),
+          'место «Шифрованной»': room(page),
+        });
+      });
+
+  test('плита проступила посреди знакомства: счёт прежний, шага о ней нет', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const core = await home(context, page, undefined, { tour: true });
+    await expect(card(page, 'Новая встреча')).toContainText('1 из 5');
+    core.tell('optin');
+    await expect(sealed(page)).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await expect(card(page, 'Новая встреча')).toContainText('1 из 5');
+    await next(page);
+    await expect(card(page, 'Вас пригласили?')).toContainText('2 из 5');
+  });
+
+  test('нажатие на плиту закрывает знакомство и доходит до неё', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await home(context, page, 'optin', { tour: true });
+    await expect(card(page, 'Новая встреча')).toBeVisible();
+    await page.mouse.move(...(await middle(sealed(page))));
+    await page.mouse.down();
+    await page.waitForTimeout(HOLD_MS);
+    await page.mouse.up();
+    await expect(page.getByText('Зашифрованная встреча', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('узкое окно: знакомство прежнее, из трёх шагов, и плиту не закрывает', async ({ context, page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await home(context, page, 'optin', { tour: true });
+    await clear(page, 'Новая встреча', { 'место «Шифрованной»': room(page), 'поле кода': code(page) });
+    await expect(card(page, 'Новая встреча')).toContainText('1 из 3');
+    await next(page);
+    await clear(page, 'Вас пригласили?', { 'место «Шифрованной»': room(page) });
+    await next(page);
+    await expect(card(page, 'Меню')).toContainText('3 из 3');
+  });
+
+  test('ни плиты, ни места — карточка под «Новой встречей», как прежде', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await home(context, page, 'off', { tour: true });
+    await expect(room(page)).toHaveCount(0);
+    await expect(card(page, 'Новая встреча')).toContainText('1 из 5');
+    const [over, plate] = [
+      (await card(page, 'Новая встреча').boundingBox())!,
+      (await open(page).boundingBox())!,
+    ];
+    expect(over.y).toBeGreaterThanOrEqual(plate.y + plate.height);
   });
 });

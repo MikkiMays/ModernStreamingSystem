@@ -4230,6 +4230,10 @@
         "title": "New meeting",
         "text": "Create a meeting in one click — you get the code and the invite link right away."
       },
+      "sealed": {
+        "title": "Encrypted meeting",
+        "text": "Only participants can hear and see the sound, video, screen share and chat: not even our server can decrypt them."
+      },
       "join": {
         "title": "Were you invited?",
         "text": "Paste the nine-digit code or the invite link here."

@@ -4274,6 +4274,10 @@
         "title": "Nueva reunión",
         "text": "Crea una reunión con un clic — el código y el enlace de invitación están listos al instante."
       },
+      "sealed": {
+        "title": "Reunión cifrada",
+        "text": "El sonido, el vídeo, la pantalla compartida y el chat solo los oyen y los ven los participantes: ni siquiera nuestro servidor puede descifrarlos."
+      },
       "join": {
         "title": "¿Te han invitado?",
         "text": "Pega aquí el código de nueve dígitos o el enlace de invitación."

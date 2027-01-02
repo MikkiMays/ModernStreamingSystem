@@ -93,6 +93,7 @@ describe('место плиты решено до первого кадра', ()
     expect(home.sealed()).toBeEnabled();
     expect(home.sealed()).toHaveAccessibleDescription(LINE);
     expect(home.sealed()).toHaveAttribute('type', 'button');
+    expect(home.sealed()).toHaveAttribute('data-tour', 'sealed');
     // По порядку чтения — сразу за «Новой встречей», перед входом по коду.
     expect(home.plate().compareDocumentPosition(home.sealed()!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const join = home.getByRole('form', { name: 'Войти по коду' });
@@ -130,9 +131,12 @@ describe('место плиты решено до первого кадра', ()
       expect(room).toHaveAttribute('data-place', 'held');
       expect(home.sealed()).toBeNull();
       expect(room).toBeDisabled();
+      // Знакомству показывать нечего: шага о ней не будет.
+      expect(room).not.toHaveAttribute('data-tour');
       fireEvent.click(room!);
       expect(home.onCreate).not.toHaveBeenCalled();
       await answer({ e2ee: 'optin' });
+      expect(room).toHaveAttribute('data-tour', 'sealed');
       expect(home.sealed()).toBe(room);
       expect(room).toHaveAttribute('data-place', 'arrived');
       expect(room).toBeEnabled();

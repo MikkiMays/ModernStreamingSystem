@@ -50,6 +50,20 @@ function Home() {
   );
 }
 
+/** Главная с местом под плиту «Шифрованная встреча» (Р-210); `shown` — плиту видно. */
+function WithSealed({ shown }: { shown: boolean }) {
+  return (
+    <div data-sealed="">
+      <button data-tour="create">Новая встреча</button>
+      <button data-tour={shown ? 'sealed' : undefined}>Шифрованная встреча</button>
+      <div data-tour="join" />
+      <button data-tour="settings">Настройки</button>
+      <HomeTour />
+    </div>
+  );
+}
+const next = () => fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
+
 const step = (title: string) => screen.findByRole('dialog', { name: title }, { timeout: 3000 });
 
 describe('знакомство на главной', () => {
@@ -106,6 +120,45 @@ describe('знакомство на главной', () => {
     } finally {
       HTMLElement.prototype.focus = focus;
     }
+  });
+
+  it('плита «Шифрованная встреча» на экране: шаг у неё — сразу за «Новой встречей»', async () => {
+    render(<WithSealed shown />);
+    expect(await step('Новая встреча')).toHaveTextContent('1 из 4');
+    next();
+    expect(await step('Шифрованная встреча')).toHaveTextContent(
+      '2 из 4Шифрованная встречаЗвук, видео, показ экрана и чат слышат и видят только участники: расшифровать их не может даже наш сервер.',
+    );
+    expect(screen.getByText('Шифрованная встреча', { selector: 'button' })).toHaveAttribute(
+      'data-coachmark-target',
+    );
+    next();
+    expect(await step('Вас пригласили?')).toHaveTextContent('3 из 4');
+    next();
+    expect(await step('Настройки')).toHaveTextContent('4 из 4');
+  });
+
+  it('сервер ответил до начала знакомства, и плита проступила — шаг о ней есть', async () => {
+    const { rerender } = render(<WithSealed shown={false} />);
+    rerender(<WithSealed shown />);
+    expect(await step('Новая встреча')).toHaveTextContent('1 из 4');
+  });
+
+  it('плиту ещё не видно — шага нет, и посреди знакомства он не появляется', async () => {
+    const { rerender } = render(<WithSealed shown={false} />);
+    expect(await step('Новая встреча')).toHaveTextContent('1 из 3');
+    rerender(<WithSealed shown />);
+    act(() => void window.dispatchEvent(new Event('resize')));
+    expect(await step('Новая встреча')).toHaveTextContent('1 из 3');
+    next();
+    expect(await step('Вас пригласили?')).toHaveTextContent('2 из 3');
+    act(() => void window.dispatchEvent(new Event('resize')));
+    expect(await step('Вас пригласили?')).toHaveTextContent('2 из 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Пропустить' }));
+
+    // Попросили снова — плита уже на экране, и шаг о ней есть.
+    act(() => replayOnboarding());
+    expect(await step('Новая встреча')).toHaveTextContent('1 из 4');
   });
 
   it('«Пропустить» закрывает его насовсем', async () => {
