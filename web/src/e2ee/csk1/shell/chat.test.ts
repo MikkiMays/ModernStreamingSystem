@@ -18,7 +18,7 @@ import { Cards } from './cards';
 import { Chat } from './chat';
 import { createIdentity, type Identity } from './identity';
 import { MessageKeys } from './messages';
-import type { Sealed } from './ports';
+import type { ChatWait, Sealed } from './ports';
 import { FakeClock } from './testing';
 import { Meeting, type Participant, ROOM } from './testing/meeting';
 import { Vault } from './vault';
@@ -37,7 +37,7 @@ async function desk() {
   const me = await createIdentity({ room: ROOM, member: ANNA, name: 'Anna', avatar: null, link });
   const vault = new Vault((_from, generation) => chat.keep(ANNA, generation));
   const view = {
-    ...{ hold: false, send: { built: 1, active: 1, run: 1 } },
+    ...{ hold: false, readers: null as View['readers'], send: { built: 1, active: 1, run: 1 } },
     ...{ rcp: [] as Member[], tiles: [] as View['tiles'] },
   };
   const [metrics, beats]: [string[], [number, number][]] = [[], []];
@@ -77,8 +77,10 @@ async function desk() {
   fed({ type: 'socket', connected: true });
   fed({ type: 'snapshot' });
   const seal = (words = 'hi') => {
-    const answer: { sealed?: Sealed } = {};
-    void chat.seal(1, text(words)).then((sealed) => (answer.sealed = sealed));
+    const answer: { sealed?: Sealed; waits: ChatWait[] } = { waits: [] };
+    void chat
+      .seal(1, text(words), (why) => void answer.waits.push(why))
+      .then((sealed) => (answer.sealed = sealed));
     return answer;
   };
   const pass = async (ms = 0) => {
@@ -172,6 +174,56 @@ describe('запечатать', () => {
     expect(sealedOf(after)).toEqual({ seq: 1, g: 1 });
   });
 
+  it('своих читателей ждёт три секунды от того, как написано, — и уходит, а не возвращается', async () => {
+    const { chat, clock, seal, pass, next, metrics } = await desk();
+    next({ readers: clock.now });
+    await pass(1000);
+    const answer = seal();
+    await pass(2900);
+    expect(answer.sealed).toBeUndefined();
+    await pass(100);
+    expect(sealedOf(answer)).toEqual({ seq: 1, g: 1 });
+    expect([metrics, chat.longestWait]).toEqual([['chat_waited'], 3000]);
+  });
+
+  it('читателя стало не хватать после того, как написано, — оно его не ждёт, а следующее ждёт', async () => {
+    const { clock, seal, pass, next } = await desk();
+    next({ hold: true });
+    const before = seal();
+    await pass(1000);
+    next({ hold: false, readers: clock.now });
+    const after = seal();
+    await pass();
+    expect([before, after].map(sealedOf)).toEqual([{ seq: 1, g: 1 }, undefined]);
+    next({ readers: null });
+    await pass();
+    expect(sealedOf(after)).toEqual({ seq: 2, g: 1 });
+  });
+
+  it('ухода больше не ждёт, а читателей ещё ждёт — срок у него теперь их', async () => {
+    const { clock, seal, pass, next } = await desk();
+    next({ hold: true, readers: clock.now });
+    const answer = seal();
+    await pass(1000);
+    next({ hold: false });
+    await pass(1900);
+    expect(answer.sealed).toBeUndefined();
+    await pass(100);
+    expect(sealedOf(answer)).toEqual({ seq: 1, g: 1 });
+  });
+
+  it('ждало читателей, и тут уход — ждёт и его, сколько положено', async () => {
+    const { clock, seal, pass, next } = await desk();
+    next({ readers: clock.now });
+    const answer = seal();
+    await pass(1000);
+    next({ hold: true });
+    await pass(3900);
+    expect(answer.sealed).toBeUndefined();
+    await pass(100);
+    expect(answer.sealed).toEqual({ ok: false, why: 'hold' });
+  });
+
   it('действующего поколения ещё нет — ждёт так же', async () => {
     const { seal, pass, next } = await desk();
     next({ send: null as never });
@@ -240,6 +292,86 @@ describe('запечатать', () => {
     expect(waiting.map(({ sealed }) => sealed)).toEqual(Array(2).fill({ ok: false, why: 'off' }));
     expect(await chat.seal(1, text('x'))).toEqual({ ok: false, why: 'off' });
     expect(await new Chat({} as never).seal(1, text('x'))).toEqual({ ok: false, why: 'off' });
+  });
+});
+
+describe('чего ждёт сообщение', () => {
+  const H = '00000002-0000-4000-8000-000000000000';
+  type Desk = Awaited<ReturnType<typeof desk>>;
+  const nameless = ({ chat, next }: Desk) => {
+    chat.signed(ANNA, 1, []);
+    next({ rcp: [H], tiles: [{ member: H, tile: 'waiting' }] });
+  };
+
+  it.each<[string, ChatWait, (desk: Desk) => void]>([
+    ['кто-то вышел', 'left', ({ next }) => next({ hold: true })],
+    ['кто-то пропал из списка', 'left', ({ chat }) => chat.expires(1)],
+    ['есть читатель, а ключа у него нет', 'readers', ({ clock, next }) => next({ readers: clock.now })],
+    ['и читатель, и ушедший', 'left', ({ clock, next }) => next({ hold: true, readers: clock.now })],
+    ['своего ключа ещё нет', 'keys', ({ next }) => next({ send: null as never })],
+    ['ключа не знает никто', 'keys', nameless],
+    [
+      'ключа не знает никто, и читатель один',
+      'readers',
+      (it) => (nameless(it), it.next({ readers: -Infinity })),
+    ],
+  ])('%s — `%s`', async (_, why, prepare) => {
+    const it = await desk();
+    prepare(it);
+    const answer = it.seal();
+    await it.pass(1000);
+    expect([answer.sealed, answer.waits]).toEqual([undefined, [why]]);
+  });
+
+  it('ждать нечего — и не сказано ничего; читатель, принятый после написания, — не причина', async () => {
+    const { clock, seal, pass, next } = await desk();
+    const free = seal();
+    await pass();
+    next({ readers: clock.now + 1 });
+    const earlier = seal();
+    await pass();
+    expect([free, earlier].map(({ sealed, waits }) => [sealed?.ok, waits])).toEqual([
+      [true, []],
+      [true, []],
+    ]);
+  });
+
+  it('причина сменилась — сказано тут же, по разу; и когда срок от этого не переменился', async () => {
+    const { clock, seal, pass, next } = await desk();
+    next({ hold: true, readers: clock.now });
+    const answer = seal();
+    await pass(500);
+    next({ hold: false });
+    await pass(100);
+    next({ hold: true });
+    await pass(100);
+    next({ hold: false, readers: null, send: null as never });
+    expect(answer.waits).toEqual(['left', 'readers', 'left', 'keys']);
+  });
+
+  it('знает и то, что стоит за первым', async () => {
+    const { clock, seal, pass, next } = await desk();
+    next({ readers: clock.now });
+    const both = [seal(), seal()];
+    await pass(100);
+    next({ hold: true });
+    await pass(100);
+    expect(both.map(({ waits }) => waits)).toEqual([
+      ['readers', 'left'],
+      ['readers', 'left'],
+    ]);
+  });
+
+  it('слушатель бросил — сообщение уходит всё равно', async () => {
+    const { chat, clock, next, pass, metrics } = await desk();
+    next({ readers: clock.now });
+    let sealed: Sealed | undefined;
+    const thrower = () => {
+      throw new Error('чужая ошибка');
+    };
+    void chat.seal(1, text('hi'), thrower).then((answer) => (sealed = answer));
+    await pass(3000);
+    expect([sealed?.ok, metrics]).toEqual([true, ['observer_error', 'chat_waited']]);
   });
 });
 
@@ -886,12 +1018,15 @@ describe('чат встречи', () => {
     for (const said of waiting) expect(await open(said)).toEqual({ state: 'no-key', g: said.g });
     anna.session.approve(guest.member);
     await meeting.run(50);
-    // Впустили только что, а шифрует Анна ещё прежним поколением.
-    const between = await say(meeting, anna, 'three');
-    await meeting.run(seconds(3));
+    // Впустили только что, и шифрует Анна ещё прежним поколением: сказанное ждёт того, которое его называет.
+    const { active } = anna.session.view().send!;
+    const between = await within(meeting, seconds(3), anna.session.chat.seal(1, text('three')));
+    if (between === 'pending' || !between.ok) throw new Error(JSON.stringify(between));
+    expect(readEnvelope(between.envelope)!.g).toBeGreaterThan(active);
+    expect(await reads(guest, { author: anna.member, envelope: between.envelope })).toBe('three');
     expect(guest.session.view().rcp).toEqual([anna.member, boris.member]);
-    for (const said of [...waiting, between])
-      expect(await open(said)).toEqual({ state: 'no-key', g: said.g, early: true });
+    // А пока впускать его было не за что, его и не ждали: этого он не прочтёт.
+    for (const said of waiting) expect(await open(said)).toEqual({ state: 'no-key', g: said.g, early: true });
     expect(await reads(guest, await say(meeting, anna, 'four'))).toBe('four');
     expect(await reads(guest, await say(meeting, boris, 'five'))).toBe('five');
   });
@@ -929,6 +1064,184 @@ describe('чат встречи', () => {
     const sealed = await within(meeting, seconds(3), waiting);
     if (sealed === 'pending' || !sealed.ok) throw new Error(JSON.stringify(sealed));
     expect(await reads(late, { author: guest.member, envelope: sealed.envelope })).toBe('anyone?');
+  });
+
+  /** Создательница, вошедший по ссылке и вошедший по коду, которого впустили: все слышат всех. */
+  async function trio() {
+    const [meeting, anna, boris] = await gathered(2);
+    const gleb = meeting.join({ linked: false });
+    await meeting.run(seconds(8));
+    anna.session.approve(gleb.member);
+    await meeting.run(seconds(8));
+    for (const { session } of [anna, boris, gleb]) expect(session.view().rcp).toHaveLength(2);
+    return { meeting, anna, boris, gleb };
+  }
+  /**
+   * Страницу перезагрузили: прежняя строка ушла, новая пишет, как только сеанс поднялся, — или ещё раньше, чем модуль начал:
+   * страница вправе, едва ядро приняло карточку.
+   */
+  async function returns(meeting: Meeting, who: Participant, what: string, eager = false) {
+    meeting.leave(who);
+    const again = meeting.join({ linked: who.linked });
+    const ready = () => (eager ? again.session.chat.author(again.member) : again.session.view().send);
+    for (let left = 2000; left && !ready(); left--) await meeting.run(1);
+    expect(again.session.view().send === null).toBe(eager);
+    const from = meeting.clock.now;
+    const answer: { sealed?: Sealed; at?: number } = {};
+    void again.session.chat.seal(1, text(what)).then((sealed) => {
+      [answer.sealed, answer.at] = [sealed, meeting.clock.now - from];
+    });
+    return { again, answer };
+  }
+
+  it.each([
+    ['создательница', 'сразу', false],
+    ['вошедший по ссылке', 'сразу', false],
+    ['создательница', 'ещё до первого своего поколения', true],
+  ] as const)(
+    '%s: вернулся новой строкой и написал %s — прочли все, и вошедший по коду тоже',
+    async (who, _when, eager) => {
+      const { meeting, anna, boris, gleb } = await trio();
+      const [author, other] = who === 'создательница' ? [anna, boris] : [boris, anna];
+      const { again, answer } = await returns(meeting, author, 'я снова тут', eager);
+      await meeting.run(seconds(6));
+      const { sealed, at } = answer;
+      if (!sealed?.ok) throw new Error(JSON.stringify(answer));
+      for (const one of [other, gleb])
+        expect(await reads(one, { author: again.member, envelope: sealed.envelope })).toBe('я снова тут');
+      // Ушло тем поколением, которое всех называет, — и как только шифратор на нём, а не по сроку.
+      const { send, rcp } = again.session.view();
+      expect(readEnvelope(sealed.envelope)!.g).toBe(send!.active);
+      expect(rcp).toEqual([other.member, gleb.member].sort());
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(3000);
+      expect(again.session.metrics()).toMatchObject({ chat_waited: 1, chat_wait_max_ms: at });
+      expect(meeting.faults()).toEqual([]);
+    },
+  );
+
+  it('вернулся, а слова о вошедшем по коду всё нет: через три секунды сообщение уходит тем ключом, какой есть', async () => {
+    const { meeting, anna, boris, gleb } = await trio();
+    // Борис внутри и никуда не делся, а связи с ядром у него нет: ни списка, ни ключа он не пришлёт.
+    boris.transport.drop();
+    const { again, answer } = await returns(meeting, anna, 'есть кто?');
+    expect(again.session.view()).toMatchObject({
+      rcp: [boris.member],
+      ask: [gleb.member],
+      readers: expect.any(Number),
+    });
+    await meeting.run(2900);
+    expect(answer.sealed).toBeUndefined();
+    await meeting.run(200);
+    const { sealed, at } = answer;
+    if (!sealed?.ok) throw new Error(JSON.stringify(answer));
+    expect(at).toBeLessThanOrEqual(3000);
+    expect(readEnvelope(sealed.envelope)!.g).toBe(1);
+  });
+
+  it('вошёл ещё один, а ядро молчит: сообщение ждёт его три секунды от приёма, а не пять', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const { g } = await say(meeting, anna, 'before');
+    const vera = meeting.join();
+    for (let left = 50; left && anna.session.view().rcp.length < 2; left--) await meeting.run(10);
+    expect(anna.session.view()).toMatchObject({
+      rcp: [boris.member, vera.member],
+      readers: expect.any(Number),
+    });
+    anna.transport.drop();
+    const sealed = anna.session.chat.seal(1, text('hi'));
+    expect(await within(meeting, 2800, sealed)).toBe('pending');
+    expect(await within(meeting, 250, sealed)).toMatchObject({ ok: true });
+    expect(anna.session.view().send!.active).toBe(g);
+  });
+
+  it('принятый, пока сообщение ждёт, ему — новый: оно его не дожидается, и для вошедшего по коду оно — до входа', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const gleb = meeting.join({ linked: false });
+    await meeting.run(seconds(8));
+    const vera = meeting.join();
+    for (let left = 50; left && anna.session.view().rcp.length < 2; left--) await meeting.run(10);
+    // Написано при Вере, но до Глеба: его впускают, пока сообщение ждёт её поколения.
+    const sealed = anna.session.chat.seal(1, text('hi'));
+    await meeting.run(120);
+    anna.session.approve(gleb.member);
+    await meeting.run(10);
+    expect(anna.session.view().rcp).toContain(gleb.member);
+    const answer = await within(meeting, 500, sealed);
+    if (answer === 'pending' || !answer.ok) throw new Error(JSON.stringify(answer));
+    expect(anna.session.view().readers).not.toBeNull();
+    const said = { author: anna.member, envelope: answer.envelope };
+    for (const one of [boris, vera]) expect(await reads(one, said)).toBe('hi');
+    await meeting.run(seconds(3));
+    expect(await gleb.session.chat.open(said.author, said.envelope)).toMatchObject({
+      state: 'no-key',
+      early: true,
+    });
+  });
+
+  it('входят один за другим, а сеть медленная: из-за читателей ни одно не ждёт дольше трёх секунд и не возвращается', async () => {
+    const meeting = new Meeting({ latencyMs: 700, frameMs: null });
+    const anna = meeting.join();
+    meeting.join();
+    await meeting.run(seconds(12));
+    const waits: number[] = [];
+    let unbroken = 0;
+    let longest = 0;
+    for (let at = 0; at < 9000; at += 100) {
+      if (at % 900 === 0 && at < 6300) meeting.join();
+      const from = meeting.clock.now;
+      void anna.session.chat.seal(1, text('hi')).then(({ ok }) => {
+        expect(ok).toBe(true);
+        waits.push(meeting.clock.now - from);
+      });
+      await meeting.run(100);
+      const { readers, hold } = anna.session.view();
+      expect(hold).toBe(false);
+      unbroken = readers === null ? 0 : unbroken + 100;
+      longest = Math.max(longest, unbroken);
+    }
+    await meeting.run(seconds(4));
+    expect(waits).toHaveLength(90);
+    // Ждать кого-нибудь пришлось бы дольше: ждут не кого-нибудь, а тех, кто был здесь, когда писали.
+    expect(longest).toBeGreaterThan(4000);
+    expect(Math.max(...waits)).toBeGreaterThan(1000);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(3000);
+    // Часы подставные, а работа настоящая: около секунды, а на занятой машине — и больше пяти.
+  }, 30_000);
+
+  it('пока ждёт вошедшего, другой ушёл, а ядро молчит: трёх секунд мало — ждёт поколения, рождённого после ухода', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const vera = meeting.join();
+    for (let left = 50; left && anna.session.view().rcp.length < 2; left--) await meeting.run(10);
+    expect(anna.session.view().rcp).toContain(vera.member);
+    const sealed = anna.session.chat.seal(1, text('hi'));
+    meeting.leave(boris);
+    await meeting.run(200);
+    anna.transport.drop();
+    expect(await within(meeting, 3300, sealed)).toBe('pending');
+    const { send, hold, readers } = anna.session.view();
+    expect([hold, readers, send!.active]).toEqual([true, null, 1]);
+    const answer = await within(meeting, 1000, sealed);
+    if (answer === 'pending' || !answer.ok) throw new Error(JSON.stringify(answer));
+    expect(readEnvelope(answer.envelope)!.g).toBe(send!.built);
+  });
+
+  it('поколение после ухода уже действует, а вошедшего ещё не называет: дальше сообщение ждёт только его', async () => {
+    const [meeting, anna, , leaver] = await gathered(3);
+    const { g } = await say(meeting, anna, 'before');
+    meeting.core.remove(leaver.member, false);
+    for (let left = 300; left && !anna.session.view().hold; left--) await meeting.run(10);
+    const vera = meeting.join();
+    for (let left = 50; left && !anna.session.view().rcp.includes(vera.member); left--) await meeting.run(10);
+    const sealed = anna.session.chat.seal(1, text('after'));
+    await meeting.run(10);
+    expect(anna.session.view()).toMatchObject({ hold: true, readers: expect.any(Number) });
+    for (let left = 50; left && anna.session.view().hold; left--) await meeting.run(10);
+    expect(anna.session.view()).toMatchObject({ send: { active: g + 1 }, readers: expect.any(Number) });
+    anna.transport.drop();
+    expect(await within(meeting, 2000, sealed)).toBe('pending');
+    expect(await within(meeting, 1000, sealed)).toMatchObject({ ok: true });
+    expect(anna.session.view().send!.active).toBe(g + 1);
   });
 
   it('только вошедшему — его же ключом, а не историей; просить ему ничего не пришлось', async () => {

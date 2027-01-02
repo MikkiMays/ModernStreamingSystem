@@ -24,6 +24,7 @@ describe('машина: часы и пустое состояние', () => {
       publish: false,
       send: null,
       hold: false,
+      readers: null,
       rcp: [],
       ask: [],
       tiles: [],

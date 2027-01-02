@@ -17,6 +17,7 @@ const view = (changes: Partial<View> = {}): View => ({
   publish: true,
   send: null,
   hold: false,
+  readers: null,
   rcp: [],
   ask: [],
   tiles: [],

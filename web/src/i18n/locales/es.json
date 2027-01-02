@@ -4697,6 +4697,7 @@
       "retry": "No se pudo cargar. Reintentar",
       "waiting": {
         "left": "Alguien salió. Lo enviaremos en cuanto cambien las claves",
+        "readers": "Lo enviaremos en cuanto las claves lleguen a todos",
         "keys": "Lo enviaremos en cuanto las claves estén listas",
         "admit": "Lo enviaremos cuando dejes entrar a {{name}}",
         "admitSome": "Lo enviaremos cuando dejes entrar a alguna de las personas que esperan",

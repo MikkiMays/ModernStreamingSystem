@@ -1,6 +1,6 @@
 import { ApiError } from '../../api/client';
 import type { Ack, Command } from '../../api/types';
-import type { KeysLate, Unsent } from '../../core/chat-view';
+import type { ChatWait, KeysLate, Unsent } from '../../core/chat-view';
 import { FriendlyError } from '../../core/failure';
 import type { Store } from '../../core/store';
 import { t } from '../../i18n';
@@ -21,7 +21,7 @@ export interface SenderHost {
   chat: Pick<SessionChat, 'seal' | 'settle'>;
   env: Pick<Env, 'now' | 'timer'>;
   send(command: Command): Promise<Ack>;
-  waiting: Store<boolean>;
+  waiting: Store<ChatWait | null>;
   /** Поле ввода и слова под ним. */
   draft: Store<string>;
   unsent: Store<Unsent>;
@@ -179,17 +179,27 @@ export class Sender {
     const stopped = new Promise<never>((_, reject) => (this.stop = reject));
     stopped.catch(() => {});
     const began = env.now();
+    // Пока сеанс не поднялся, ждут его первых ключей.
+    let why: ChatWait = 'keys';
+    let shown = false;
+    const waits = (next: ChatWait) => {
+      why = next;
+      if (shown) waiting.set(why);
+    };
     const timers = [
-      env.timer(began + WAIT_SHOWN_MS, () => waiting.set(true)),
+      env.timer(began + WAIT_SHOWN_MS, () => {
+        shown = true;
+        waiting.set(why);
+      }),
       env.timer(began + WAIT_MAX_MS, () => {
-        const why = new FriendlyError(t(($) => $.encryption.chat.changing));
-        this.stop?.(Object.assign(why, { late: true as const }) satisfies KeysLate);
+        const late = new FriendlyError(t(($) => $.encryption.chat.changing));
+        this.stop?.(Object.assign(late, { late: true as const }) satisfies KeysLate);
       }),
     ];
     try {
       await Promise.race([this.started, stopped]);
       for (;;) {
-        const sealed = await this.unlessStopped(chat.seal(TEXT, payload), stopped);
+        const sealed = await this.unlessStopped(chat.seal(TEXT, payload, waits), stopped);
         if (sealed.ok) {
           if (same || sealed.seq > this.doubtful) return sealed;
         } else if (sealed.why !== 'hold') throw new FriendlyError(t(($) => $.failure.places.chat));
@@ -197,7 +207,9 @@ export class Sender {
     } finally {
       this.stop = null;
       for (const cancel of timers) cancel();
-      waiting.set(false);
+      // Сеанс о прежнем ещё скажет: его сообщение запечатают и тогда, когда ждать перестали.
+      shown = false;
+      waiting.set(null);
     }
   }
 

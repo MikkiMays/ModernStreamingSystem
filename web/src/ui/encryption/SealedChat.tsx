@@ -9,7 +9,7 @@ import { useStore, useStoreValue } from '../primitives';
 import { ChatLog } from './ChatLog';
 import { Phrase } from './names';
 import { outgoingOf } from './outgoing';
-import { awaiting, sends, unadmitted, unheard } from './view';
+import { awaiting, unadmitted } from './view';
 import './sealed-chat.css';
 
 /** Файл среди перетащенного или вставленного. Текст рядом с картинкой важнее её: так копирует документ. */
@@ -137,18 +137,15 @@ function Unadmitted({
 function Waiting({ meeting, outside, onStop }: { meeting: Meeting; outside: boolean; onStop: () => void }) {
   const { t } = useTranslation();
   const waiting = useStore(meeting.waiting);
-  const changing = useStoreValue(meeting.encryption, (state) => !!state && sends(state) && !unheard(state));
   return (
-    <div className="chat-waiting" data-shown={waiting || outside || undefined}>
+    <div className="chat-waiting" data-shown={!!waiting || outside || undefined}>
       {outside && <span>{t(($) => $.encryption.waiting.title)}</span>}
       <span role="status">
         {waiting && (
           <Unadmitted
             meeting={meeting}
             about="waiting"
-            otherwise={
-              changing ? t(($) => $.encryption.chat.waiting.left) : t(($) => $.encryption.chat.waiting.keys)
-            }
+            otherwise={t(($) => $.encryption.chat.waiting[waiting])}
           />
         )}
       </span>

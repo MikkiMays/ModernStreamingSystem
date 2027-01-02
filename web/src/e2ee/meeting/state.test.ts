@@ -10,6 +10,7 @@ const view = (g: number, phase: View['phase'] = 'running'): View => ({
   publish: phase === 'running',
   send: { built: g, active: g, run: g },
   hold: false,
+  readers: null,
   rcp: ['ann'],
   ask: [],
   tiles: [{ member: 'ann', tile: 'ok' }],

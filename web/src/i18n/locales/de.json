@@ -4650,6 +4650,7 @@
       "retry": "Laden fehlgeschlagen. Noch einmal versuchen",
       "waiting": {
         "left": "Jemand ist gegangen. Wir senden, sobald die Schlüssel gewechselt sind",
+        "readers": "Wir senden, sobald alle die Schlüssel haben",
         "keys": "Wir senden, sobald die Schlüssel bereit sind",
         "admit": "Wir senden, sobald du {{name}} hereinlässt",
         "admitSome": "Wir senden, sobald du eine der wartenden Personen hereinlässt",

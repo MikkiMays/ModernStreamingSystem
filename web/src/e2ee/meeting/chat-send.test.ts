@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { Ack, Command } from '../../api/types';
-import type { Unsent } from '../../core/chat-view';
+import type { ChatWait, Unsent } from '../../core/chat-view';
 import { Store } from '../../core/store';
 import type { Sealed } from '../csk1/shell';
 import { FakeClock } from '../csk1/shell/testing';
@@ -14,8 +14,11 @@ class Numbers {
   /** Что сеанс ответит вместо конверта: по порядку. */
   answers: ('hold' | 'off' | Promise<unknown>)[] = [];
   sealed: string[] = [];
+  /** Сказать, чего ждёт запечатываемое: каждому вызову — своё. */
+  tell: ((why: ChatWait) => void)[] = [];
   constructor(private readonly clock: FakeClock) {}
-  seal = async (_kind: number, payload: Uint8Array): Promise<Sealed> => {
+  seal = async (_kind: number, payload: Uint8Array, waits: (why: ChatWait) => void): Promise<Sealed> => {
+    this.tell.push(waits);
     const answer = this.answers.shift();
     if (answer === 'off') return { ok: false, why: 'off' };
     if (answer === 'hold') {
@@ -37,7 +40,7 @@ class Numbers {
 
 let clock: FakeClock;
 let numbers: Numbers;
-let waiting: Store<boolean>;
+let waiting: Store<ChatWait | null>;
 /** Поле и слова под ним — как у встречи. */
 let draft: Store<string>;
 let unsent: Store<Unsent>;
@@ -52,7 +55,7 @@ const refused = (status: number, code: string) => new ApiError(status, code, 'с
 beforeEach(() => {
   clock = new FakeClock();
   numbers = new Numbers(clock);
-  [waiting, draft, unsent] = [new Store(false), new Store(''), new Store<Unsent>('')];
+  [waiting, draft, unsent] = [new Store<ChatWait | null>(null), new Store(''), new Store<Unsent>('')];
   sent = [];
   core = async () => {};
   sender = new Sender({
@@ -77,7 +80,7 @@ const outcome = (said: Promise<void>) =>
 it('уходит конверт, а не текст; принятый номер назван сеансу', async () => {
   expect(await outcome(sender.say('  привет \n'))).toBeNull();
   expect(sent).toEqual([{ commandId: expect.any(String), type: 'message.send', envelope: 'e1:1:привет:0' }]);
-  expect([numbers.taken, waiting.get(), clock.pending]).toEqual([1, false, []]);
+  expect([numbers.taken, waiting.get(), clock.pending]).toEqual([1, null, []]);
 });
 
 it('пустое и слишком длинное не запечатывают', async () => {
@@ -241,10 +244,10 @@ describe('ответа не было', () => {
     numbers.answers = ['hold'];
     const again = outcome(sender.say('раз'));
     await clock.advance(2000);
-    expect(waiting.get()).toBe(true);
+    expect(waiting.get()).toBe('keys');
     sender.arrived(sent[0]!.envelope!);
     expect(await again).toBeNull();
-    expect(waiting.get()).toBe(false);
+    expect(waiting.get()).toBeNull();
     await clock.advance(10_000);
     expect([sent.length, numbers.taken]).toEqual([1, 1]);
     await sender.say('два');
@@ -289,12 +292,49 @@ describe('ключи меняются', () => {
     numbers.answers = ['hold', 'hold'];
     const said = outcome(sender.say('пока'));
     await clock.advance(1499);
-    expect(waiting.get()).toBe(false);
+    expect(waiting.get()).toBeNull();
     await clock.advance(1);
-    expect(waiting.get()).toBe(true);
+    expect(waiting.get()).toBe('keys');
     await clock.advance(8500);
     expect(await said).toBeNull();
-    expect([sent.length, numbers.taken, waiting.get(), clock.pending]).toEqual([1, 1, false, []]);
+    expect([sent.length, numbers.taken, waiting.get(), clock.pending]).toEqual([1, 1, null, []]);
+  });
+
+  it('говорит, чего ждёт, — словами слоя: раньше срока ничего, дальше — последнее сказанное, а сменилось — сразу', async () => {
+    const seen: (ChatWait | null)[] = [];
+    waiting.subscribe(() => seen.push(waiting.get()));
+    numbers.answers = ['hold', 'hold'];
+    const said = outcome(sender.say('пока'));
+    await clock.advance(100);
+    numbers.tell[0]!('left');
+    numbers.tell[0]!('readers');
+    await clock.advance(1399);
+    expect(seen).toEqual([]);
+    await clock.advance(1);
+    expect(seen).toEqual(['readers']);
+    numbers.tell[0]!('left');
+    expect(seen).toEqual(['readers', 'left']);
+    // Слой вернул «подождите», и запечатывают заново: пока новое не сказано, верно прежнее.
+    await clock.advance(5000);
+    expect([numbers.tell.length, waiting.get()]).toEqual([2, 'left']);
+    await clock.advance(5000);
+    expect([await said, seen]).toEqual([null, ['readers', 'left', null]]);
+  });
+
+  it('ждать перестали — слой о прежнем ещё говорит, а человеку уже нет: ни сейчас, ни под следующим', async () => {
+    numbers.answers = ['hold', 'hold'];
+    const first = outcome(sender.say('раз'));
+    await clock.advance(2000);
+    sender.unsay();
+    await first;
+    numbers.tell[0]!('left');
+    expect(waiting.get()).toBeNull();
+    void outcome(sender.say('два'));
+    await clock.advance(2000);
+    numbers.tell[0]!('left');
+    expect(waiting.get()).toBe('keys');
+    numbers.tell[1]!('readers');
+    expect(waiting.get()).toBe('readers');
   });
 
   it('полминуты прошло — ошибка словами; старым ключом не запечатано ничего', async () => {
@@ -306,7 +346,7 @@ describe('ключи меняются', () => {
       message: 'Сообщение не ушло: ключи ещё меняются. Отправьте ещё раз',
       late: true,
     });
-    expect([sent, numbers.sealed, waiting.get()]).toEqual([[], [], false]);
+    expect([sent, numbers.sealed, waiting.get()]).toEqual([[], [], null]);
   });
 
   it('человек не стал ждать — `AbortError`; запечатанное следом никуда не идёт, и номер его свободен', async () => {
@@ -316,7 +356,7 @@ describe('ключи меняются', () => {
     await clock.advance(2000);
     sender.unsay();
     expect(await said).toBe('AbortError');
-    expect(waiting.get()).toBe(false);
+    expect(waiting.get()).toBeNull();
     ready();
     await clock.settle();
     expect([numbers.sealed.length, numbers.last, sent]).toEqual([1, 0, []]);
@@ -338,7 +378,7 @@ it('сеанс ещё поднимается — сообщение его жд�
   });
   const said = outcome(early.say('привет'));
   await clock.advance(3000);
-  expect([numbers.sealed, waiting.get()]).toEqual([[], true]);
+  expect([numbers.sealed, waiting.get()]).toEqual([[], 'keys']);
   early.start();
   expect(await said).toBeNull();
   expect(sent).toHaveLength(1);

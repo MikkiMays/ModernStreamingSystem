@@ -2,6 +2,8 @@ import {
   ACCEPT_BUSY_MS,
   ACCEPT_BUSY_WINDOW_MS,
   ACCEPT_MS,
+  CHAT_JOIN_HOLD_MS,
+  CHAT_SETTLE_MS,
   FRESH_ON_REQUEST_MS,
   FRESH_REQUEST,
   KEY_FRAME_MS,
@@ -56,6 +58,8 @@ interface Reply {
  * поколению предел не нужен: его прежний ключ знают только те, кому выдают и сейчас.
  */
 export class Sender {
+  /** Миг старта (§7.1). */
+  private startedAt: Ms = -Infinity;
   /** Построенное: номер, начало отрезка, список, миг. */
   private g = 0;
   private run = 0;
@@ -107,8 +111,35 @@ export class Sender {
     return this.leaves !== null || this.active < this.bornAfterLeave;
   }
 
+  /**
+   * Чат ждёт своих читателей (§7.4, «Чат»; Р-212): с какого мига — по самой ранней из причин — и когда она кончится сама.
+   * Поколение назад не выводится, поэтому сказанного ключом, в чьём списке его не было, вошедший по коду не прочтёт никогда.
+   *
+   * Причин две: получателя действующее поколение ещё не называет (его назовёт любое, построенное после приёма) — и в
+   * первые мгновения после старта слово о том, кто был здесь раньше, ещё в пути. Дошло оно — и он принят, а сказанное до
+   * приёма говорилось и ему: ждёт его всё, что написано, хотя бы и до старта, — это и значит `-Infinity`.
+   */
+  get readers(): { since: Ms; until: Ms } | null {
+    const { cards, grants, roster, now } = this.ctx;
+    const named = this.lists.get(this.active);
+    if (!named) return null;
+    const settled = this.startedAt + CHAT_SETTLE_MS;
+    let first: { since: Ms; until: Ms } | null = null;
+    const add = (since: Ms, until: Ms) => {
+      if (now >= until || (first && first.since < since)) return;
+      first = { since, until: first?.since === since ? Math.max(first.until, until) : until };
+    };
+    for (const [member, at] of grants.entries()) {
+      if (named.has(cards.get(member)?.hid ?? '')) continue;
+      add(at < settled && roster.wasHere(member) ? -Infinity : at, at + CHAT_JOIN_HOLD_MS);
+    }
+    if (now < settled && grants.awaitsWord) add(-Infinity, settled);
+    return first;
+  }
+
   /** Старт (§7.1): поколение 1 — и шифратор сразу на нём, переходить ему не с чего. */
   start(): void {
+    this.startedAt = this.ctx.now;
     this.build(true);
     if (this.active < 1) this.switchTo(1);
   }
@@ -269,8 +300,17 @@ export class Sender {
     this.reissue(from, haveKey === FRESH_REQUEST ? haveList : Math.min(haveList, haveKey));
   }
 
-  /** Конец `feed`: повтор команды — один, сколько бы сроков ни прошло, и не той, что отдана в этом же `feed`. */
+  /** Конец `feed`: когда чату перестать ждать читателей — и повтор команды. */
   flush(): void {
+    const { timers } = this.ctx;
+    const until = this.readers?.until ?? null;
+    if (until === null) timers.clear('readers');
+    else if (timers.at('readers') !== until) timers.set('readers', until);
+    this.postAgain();
+  }
+
+  /** Повтор команды — один, сколько бы сроков ни прошло, и не той, что отдана в этом же `feed`. */
+  private postAgain(): void {
     const { repeatDue, justPosted } = this;
     this.repeatDue = this.justPosted = false;
     if (!repeatDue) return;

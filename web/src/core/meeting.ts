@@ -5,7 +5,7 @@ import { MediaSession, type DeafenedState, type DeviceChoice } from '../media/se
 import { decodableCodecs, decodesOption, parseDecodes } from '../media/decode-caps';
 import { currentPlatform } from '../media/platform';
 import { ControlChannel } from './control';
-import type { ChatView, SealedChat, Unsent } from './chat-view';
+import type { ChatView, ChatWait, SealedChat, Unsent } from './chat-view';
 import type { Wire, WireSignal } from './e2ee-wire';
 import { Store } from './store';
 import { Uploader } from './uploader';
@@ -194,8 +194,8 @@ export class Meeting {
   keys: MeetingKeys | null = null;
   /** Чат шифрованной встречи (Р-204); `null` — его нет: встреча открытая или шифруется без чата. Пишет сюда связка. */
   readonly chat = new Store<ChatView | null>(null);
-  /** Моё сообщение шифрованной встречи ждёт смены ключей дольше обычной отправки. */
-  readonly waiting = new Store(false);
+  /** Чего ждёт моё сообщение шифрованной встречи — дольше обычной отправки; `null` — не ждёт. */
+  readonly waiting = new Store<ChatWait | null>(null);
   /**
    * Почему моё сообщение шифрованной встречи не ушло, словами под полем; пусто — говорить не о чем. Как и {@link draft},
    * живёт у встречи: панель закрывается, а сообщение может оказаться принятым и без неё.

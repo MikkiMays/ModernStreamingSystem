@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatBody, ChatRow, ChatView } from '../../core/chat-view';
+import type { ChatBody, ChatRow, ChatView, ChatWait } from '../../core/chat-view';
 import { FriendlyError } from '../../core/failure';
 import type { Meeting } from '../../core/meeting';
 import type { EncryptionState } from '../../core/meeting-encryption';
@@ -75,7 +75,7 @@ function fake(chat: ChatView | null, encryption: EncryptionState | null = health
     draft: new Store(''),
     unsent: new Store(''),
     chat: new Store(chat),
-    waiting: new Store(false),
+    waiting: new Store<ChatWait | null>(null),
     serverNow: () => NOW,
     media: {
       tracks: new Store([]),
@@ -321,11 +321,11 @@ describe('отправка', () => {
     type('привет');
     press('Enter');
     expect(screen.queryByRole('button', { name: 'Отменить' })).toBeNull();
-    act(() => meeting.waiting.set(true));
+    act(() => meeting.waiting.set('left'));
     expect(screen.getByText('Кто-то вышел. Отправим, как только сменятся ключи')).toBeVisible();
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Отменить' }));
-      meeting.waiting.set(false);
+      meeting.waiting.set(null);
     });
     expect(unsay).toHaveBeenCalledOnce();
     expect(field()).toHaveValue('привет');
@@ -334,15 +334,21 @@ describe('отправка', () => {
     expect(send()).toBeEnabled();
   });
 
-  it.each([
-    ['связка запускается', healthy({ phase: 'starting', view: null })],
-    ['своего ключа ещё нет', healthy({ view: { send: null } })],
-    ['возврат новой строкой', healthy({ phase: 'rejoining' })],
-    ['мой ключ ещё не у кого', healthy({ hasLink: false, view: { rcp: [], tiles: tilesOf({ ann: 'ok' }) } })],
-  ])('%s: ждём первых ключей, и никто не «вышел»', async (_, encryption) => {
-    const { meeting } = await show(view(), encryption);
-    act(() => meeting.waiting.set(true));
-    expect(screen.getByText('Отправим, как только встанут ключи')).toBeVisible();
+  it('чего ждём, говорит слой, а не догадка по ключам; сменилось — сменились и слова', async () => {
+    const { meeting } = await show();
+    const strip = document.querySelector('.chat-waiting')!;
+    const status = strip.querySelector('[role="status"]');
+    expect([strip.hasAttribute('data-shown'), status!.textContent]).toEqual([false, '']);
+    for (const [why, words] of [
+      ['readers', 'Отправим, как только ключи дойдут до всех'],
+      ['left', 'Кто-то вышел. Отправим, как только сменятся ключи'],
+      ['keys', 'Отправим, как только встанут ключи'],
+    ] as const) {
+      act(() => meeting.waiting.set(why));
+      expect([strip.hasAttribute('data-shown'), status!.textContent]).toEqual([true, words]);
+    }
+    act(() => meeting.waiting.set(null));
+    expect([strip.hasAttribute('data-shown'), status!.textContent]).toEqual([false, '']);
   });
 
   describe('ключа моего нет ни у кого, а вошедшего впустить могу только я', () => {
@@ -358,7 +364,7 @@ describe('отправка', () => {
 
     it('ждём — сказано, кого впустить: одного — по имени, имя отдельно от слов; о нескольких — одной фразой', async () => {
       const { meeting } = await show(view(), asking(['guest']));
-      act(() => meeting.waiting.set(true));
+      act(() => meeting.waiting.set('keys'));
       expect(status()).toHaveTextContent(/^Отправим, когда вы впустите Глеб$/);
       expect(status()!.querySelector('bdi')).toHaveTextContent(/^Глеб$/);
       act(() => meeting.encryption.set(asking(['guest', 'ann'])));
@@ -402,7 +408,7 @@ describe('отправка', () => {
     const { meeting, say, refuse, unmount } = await show();
     type('привет');
     press('Enter');
-    act(() => meeting.waiting.set(true));
+    act(() => meeting.waiting.set('left'));
     unmount();
     const again = render(panel(meeting));
     await screen.findByRole('log');
@@ -410,7 +416,7 @@ describe('отправка', () => {
     press('Enter');
     expect(say).toHaveBeenCalledOnce();
     again.unmount();
-    act(() => meeting.waiting.set(false));
+    act(() => meeting.waiting.set(null));
     await refuse(new FriendlyError('не ушло'));
     render(panel(meeting));
     expect(await screen.findByRole('alert')).toHaveTextContent('не ушло');

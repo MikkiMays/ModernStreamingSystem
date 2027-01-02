@@ -38,6 +38,7 @@ const IDLE: View = {
   publish: false,
   send: null,
   hold: false,
+  readers: null,
   rcp: [],
   ask: [],
   tiles: [],
@@ -175,7 +176,8 @@ export class ShellSession implements Session {
 
   metrics(): Readonly<Record<string, number>> {
     const { own, peers } = this.vault.counts();
-    return { ...Object.fromEntries(this.counters), secrets_own: own, secrets_peers: peers };
+    const counted = Object.fromEntries(this.counters);
+    return { ...counted, chat_wait_max_ms: this.chat.longestWait, secrets_own: own, secrets_peers: peers };
   }
 
   stop(): void {

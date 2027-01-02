@@ -4650,6 +4650,7 @@
       "retry": "Couldn't load. Try again",
       "waiting": {
         "left": "Someone left. We'll send it as soon as the keys change",
+        "readers": "We'll send it as soon as everyone has the keys",
         "keys": "We'll send it as soon as the keys are ready",
         "admit": "We'll send it once you let in {{name}}",
         "admitSome": "We'll send it once you let in someone who's waiting",

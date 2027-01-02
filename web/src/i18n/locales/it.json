@@ -4697,6 +4697,7 @@
       "retry": "Caricamento non riuscito. Riprova",
       "waiting": {
         "left": "Qualcuno è uscito. Lo invieremo appena le chiavi saranno cambiate",
+        "readers": "Lo invieremo appena le chiavi arriveranno a tutti",
         "keys": "Lo invieremo appena le chiavi saranno pronte",
         "admit": "Lo invieremo appena farai entrare {{name}}",
         "admitSome": "Lo invieremo appena farai entrare una delle persone in attesa",

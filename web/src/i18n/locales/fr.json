@@ -4697,6 +4697,7 @@
       "retry": "Échec du chargement. Réessayer",
       "waiting": {
         "left": "Quelqu'un est parti. Nous l'enverrons dès que les clés auront changé",
+        "readers": "Nous l'enverrons dès que tout le monde aura les clés",
         "keys": "Nous l'enverrons dès que les clés seront prêtes",
         "admit": "Nous l'enverrons dès que vous ferez entrer {{name}}",
         "admitSome": "Nous l'enverrons dès que vous ferez entrer l'une des personnes qui attendent",

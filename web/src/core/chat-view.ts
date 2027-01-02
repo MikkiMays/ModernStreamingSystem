@@ -45,6 +45,12 @@ export interface ChatView {
  */
 export type Unsent = string | { unadmitted: true };
 
+/**
+ * Чего ждёт моё сообщение: `left` — кто-то вышел, и ключи меняются; `readers` — ключ дойдёт до всех, кто здесь; `keys` —
+ * первых ключей. Решает это связка, и догадываться по состоянию ключей экрану не нужно.
+ */
+export type ChatWait = 'left' | 'readers' | 'keys';
+
 /** Ключей для сообщения ждали и не дождались. */
 export type KeysLate = Error & { late: true };
 

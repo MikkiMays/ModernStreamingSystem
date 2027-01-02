@@ -119,7 +119,8 @@ async function met(over: Partial<SessionOptions> = {}) {
 }
 
 const VIEW: View = {
-  ...{ phase: 'running', publish: true, send: null, hold: false, rcp: [], ask: [], tiles: [] },
+  ...{ phase: 'running', publish: true, send: null, hold: false, readers: null },
+  ...{ rcp: [], ask: [], tiles: [] },
   ...{ overall: 'ok', warnings: [], warningsMore: 0, overflow: false },
 };
 
@@ -1789,6 +1790,10 @@ describe('что видно снаружи', () => {
     expect(last(views)).toEqual(session.view());
     media.emit({ type: 'key-refused', member: BORIS, generation: 1 });
     await settle();
-    expect(session.metrics()).toEqual({ key_refused: 1, secrets_own: 1, secrets_peers: 0 });
+    expect(session.metrics()).toEqual({
+      ...{ key_refused: 1, secrets_own: 1, secrets_peers: 0 },
+      // Ни одно сообщение своего поколения ещё не ждало.
+      chat_wait_max_ms: 0,
+    });
   });
 });

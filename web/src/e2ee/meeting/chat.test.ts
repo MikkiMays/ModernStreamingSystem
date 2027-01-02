@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { Message, MessagePage, Snapshot } from '../../api/types';
-import type { ChatRow, ChatView, Unsent } from '../../core/chat-view';
+import type { ChatRow, ChatView, ChatWait, Unsent } from '../../core/chat-view';
 import type { WireSignal } from '../../core/e2ee-wire';
 import type { EncryptionState } from '../../core/meeting-encryption';
 import type { Meeting } from '../../core/meeting';
@@ -176,7 +176,7 @@ function room({
   const meeting = {
     admission: admission as never,
     chat: new Store<ChatView | null>(null),
-    ...{ waiting: new Store(false), draft: new Store(draft), unsent: new Store<Unsent>('') },
+    ...{ waiting: new Store<ChatWait | null>(null), draft: new Store(draft), unsent: new Store<Unsent>('') },
     chatOpen: new Store(false),
     serverNow: () => EPOCH + clock.now,
     encryption: new Store<EncryptionState | null>({ hasLink: linked, telegram: false } as EncryptionState),
@@ -831,7 +831,7 @@ describe('ждал у двери', () => {
     expect([keys.recalls, it.heard.length, it.pages]).toEqual([[], 2, []]);
   });
 
-  it('один впустил раньше другого: у каждого автора свой миг, и сказанное вторым уже при мне — тоже «до»', async () => {
+  it('один впустил раньше другого: сказанное вторым до ключа, но уже при мне, — непрочитанной строкой, а не «до входа»', async () => {
     const it = waiting();
     it.say(shut(ANNA, 1));
     it.say(shut(BORIS, 1));
@@ -845,7 +845,64 @@ describe('ждал у двери', () => {
     admit(it, BORIS);
     it.say(said(BORIS, 3));
     await clock.advance(60_000);
-    expect([words(it), before(it)?.count]).toEqual([['anna 2', 'boris 3'], 3]);
+    // Борис отвечал при мне, и ответ его другие видели: о нём можно спросить. А число над перепиской солгало бы.
+    expect([words(it), before(it)?.count]).toEqual([['anna 2', 'unreadable', 'boris 3'], 2]);
+  });
+
+  /** Впущен в миг `EPOCH + clock.now` — и через столько Анна говорит ключом, которого у этого устройства не будет. */
+  const late = async (it: Room, ms: number) => {
+    admit(it, ANNA, BORIS);
+    await clock.advance(ms);
+    const message = it.say(shut(ANNA, 1));
+    await clock.advance(0);
+    return message;
+  };
+
+  it('сказанное мимо в первые три секунды — «до вашего входа»', async () => {
+    const it = waiting();
+    await late(it, 2999);
+    expect([words(it), before(it)?.count]).toEqual([[], 1]);
+  });
+
+  it('сказанное мимо позже — сразу непрочитанной строкой, с именем автора; ни счёта, ни звука, ни пропажи', async () => {
+    const it = waiting({ stored: [said(ANNA, 1, { createdAt: EPOCH - 1000 })] });
+    const seen: string[] = [];
+    it.meeting.chat.subscribe(() => seen.push(...words(it)));
+    const message = await late(it, 3000);
+    expect(it.view().rows).toMatchObject([
+      { id: message.id, name: 'Анна', linked: true, own: false, body: { state: 'unreadable' } },
+    ]);
+    it.say(said(ANNA, 2));
+    keys.claims.set(ANNA, 2);
+    it.beat(ANNA);
+    await clock.advance(60_000);
+    expect(words(it)).toEqual(['unreadable', 'anna 2']);
+    // Число над перепиской — то, с каким вошёл; «расшифровываем» и «пропущено» не было ни на миг.
+    expect(before(it)).toEqual({ count: 1, why: 'code' });
+    expect([...new Set(seen)].sort()).toEqual(['anna 2', 'unreadable']);
+    expect(it.heard.map(({ id }) => id)).toEqual([it.view().rows[1]!.id]);
+    expect(keys.recalls).toEqual([]);
+  });
+
+  it('встреча кончилась в тот же миг — имя автора у непрочитанной строки есть', async () => {
+    const it = waiting();
+    admit(it, ANNA, BORIS);
+    await clock.advance(5000);
+    it.say(shut(ANNA, 1));
+    // Ответ сеанса уже есть, а прохода по строкам ещё не было.
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    it.chat.close();
+    expect(it.view().rows).toMatchObject([{ name: 'Анна', body: { state: 'unreadable' } }]);
+  });
+
+  it('непрочитанная строка ушла по сроку — ни в счёт, ни в пропажу', async () => {
+    const it = waiting();
+    admit(it, ANNA, BORIS);
+    await clock.advance(5000);
+    it.say(shut(ANNA, 1, { expiresAt: EPOCH + clock.now + 20_000 }));
+    it.say(said(ANNA, 2));
+    await clock.advance(700_000);
+    expect([words(it), before(it)]).toEqual([['anna 2'], null]);
   });
 
   it('первого ключа автора ещё нет — «расшифровываем», и просить его не у кого; пришёл — строка ушла в счёт', async () => {
@@ -944,6 +1001,10 @@ describe('ждал у двери', () => {
 
   it('вошедшему по ссылке раннее могут рассказать: для него это обычная история', async () => {
     const it = room();
+    it.chat.started();
+    it.chat.viewed({ overall: 'ok' });
+    // И позже трёх секунд — тоже: ключ ещё могут дать.
+    await clock.advance(5000);
     const message = it.say(shut(ANNA, 1));
     await clock.advance(3000);
     expect([words(it), before(it), keys.recalls]).toEqual([['opening'], null, [[message.text]]]);

@@ -17,7 +17,7 @@ import {
   row,
   snapshotOf,
 } from './testing';
-import type { Config, Effect, Hid, Input, Machine, Member, Ms } from './types';
+import type { Config, Effect, Hid, Input, Machine, Member, Ms, View } from './types';
 
 /** Генератор с зерном: упавшая последовательность повторяется по номеру. */
 function mulberry32(seed: number): () => number {
@@ -253,6 +253,38 @@ class Observer {
   }
 }
 
+/** Кого должно ждать сообщение — посчитано заново, только по действиям и виду (§7.4, «Чат»; Р-212). */
+class Readers {
+  /** Когда кто стал получателем и кого называет какое поколение. */
+  private readonly since = new Map<Member, Ms>();
+  private readonly lists = new Map<number, ReadonlySet<Hid>>();
+  private readonly hids = new Map<Member, Hid>();
+  /** Сколько раз вошедшего только что ждать было уже не надо и сколько раз — надо. */
+  named = 0;
+  left = 0;
+
+  after({ machine }: Harness, input: Fact, effects: Effect[], at: Ms): string[] {
+    const { rcp, send, readers, phase } = machine.view();
+    for (const effect of effects) {
+      if (effect.type === 'card.pin' && input.type === 'card') this.hids.set(effect.member, input.card.hid);
+      if (effect.type === 'post.key') this.lists.set(effect.g, new Set(effect.list));
+    }
+    for (const member of this.since.keys()) if (!rcp.includes(member)) this.since.delete(member);
+    for (const member of rcp) if (!this.since.has(member)) this.since.set(member, at);
+    if (phase !== 'running' || !send) return [];
+    const list = this.lists.get(send.active)!;
+    const wrong: string[] = [];
+    for (const member of rcp) {
+      const since = this.since.get(member)!;
+      if (at - since >= api.CHAT_JOIN_HOLD_MS) continue;
+      if (list.has(this.hids.get(member)!)) this.named++;
+      else if (readers !== null && readers <= since) this.left++;
+      else wrong.push(`${send.active} does not name ${member}, and nobody waits for it`);
+    }
+    return wrong;
+  }
+}
+
 const EFFECTS = [
   ...['post.key', 'post.again', 'post.reissue', 'post.need', 'read.cards', 'read.snapshot'],
   ...['card.pin', 'card.unpin', 'held.release', 'held.drop', 'publish', 'send.use', 'send.expire'],
@@ -305,6 +337,7 @@ interface Inner {
   settle(): void;
   receiver: { all: boolean };
   heal: { all: boolean };
+  sender: object;
 }
 /** Чем кончился вызов. Метрики — без порядка: два срока одного мига вправе объявить своё в любой очерёдности. */
 function outcome(machine: Machine, effects: Effect[]): string {
@@ -322,6 +355,35 @@ function thorough(config: Config): Machine {
     settle();
   };
   return machine;
+}
+
+/** Та же машина, чей чат читателей не ждёт: всё, что она делает, обязана делать и настоящая. */
+function impatient(config: Config): Machine {
+  const machine = api.createMachine(config);
+  Object.defineProperty((machine as unknown as Inner).sender, 'readers', { value: null });
+  return machine;
+}
+/** Чем отличаются два ответа на один вход — кроме самого ожидания: `readers`, его срока и слова «вид изменился». */
+function beyondReaders(
+  was: View,
+  machine: Machine,
+  effects: Effect[],
+  plain: Machine,
+  expected: Effect[],
+): string[] {
+  const wrong: string[] = [];
+  const acts = (all: Effect[]) => JSON.stringify(all.filter(({ type }) => type !== 'view'));
+  const told = (all: Effect[]) => all.some(({ type }) => type === 'view');
+  if (acts(effects) !== acts(expected)) wrong.push('the chat changes the actions');
+  const [view, without] = [machine.view(), plain.view()];
+  if (JSON.stringify({ ...view, readers: null }) !== JSON.stringify(without))
+    wrong.push('the chat changes the view');
+  if (told(effects) !== (told(expected) || view.readers !== was.readers))
+    wrong.push('the view is told in vain or not');
+  const [due, other] = [machine.deadline() ?? Infinity, plain.deadline() ?? Infinity];
+  if (due > other || (due < other && view.readers === null))
+    wrong.push(`deadline ${due} instead of ${other}`);
+  return wrong;
 }
 
 /** Прогнать поток до конца работы машины; первая же беда — исключение с зерном и номером входа. */
@@ -393,6 +455,56 @@ describe('свойства на случайных входах', { timeout: 60_
     let left = 20_000;
     for (let seed = 3; left > 0; seed += 3) left -= run(seed, true, left, 90);
     expect(performance.now() - from).toBeLessThan(5000);
+  });
+});
+
+describe('чат ждёт своих читателей (Р-212) — на случайных входах', { timeout: 60_000 }, () => {
+  /** Настоящая машина и та, что читателей не ждёт, — на одном потоке; сроки ожидания подаются только настоящей. */
+  function both(seed: number, rows: number, drowsy: boolean): { named: number; left: number; alone: number } {
+    const config = { hasLink: seed % 2 === 0 };
+    const h = harness(config);
+    const plain = impatient(configOf(config));
+    const stream = new Stream(seed, seed % 3 === 0, rows, h.now(), drowsy);
+    const readers = new Readers();
+    let alone = 0;
+    for (let index = 0; index < 400 && h.machine.view().phase !== 'ended'; index++) {
+      const input = stream.next();
+      const wrong: string[] = [];
+      for (;;) {
+        const due = h.machine.deadline() ?? Infinity;
+        if (due >= stream.at || due >= (plain.deadline() ?? Infinity)) break;
+        alone++;
+        const { readers: before } = h.machine.view();
+        const extra = h.feed({ type: 'tick' }, due);
+        if (extra.some(({ type }) => type !== 'view'))
+          wrong.push(`the extra tick does ${JSON.stringify(extra)}`);
+        // Причина кончилась сама, что бы ни молчало: дальше ждут уже другой, начавшейся позже, — или никого.
+        const { readers: after } = h.machine.view();
+        if (before === null || (after !== null && after <= before))
+          wrong.push('the extra tick ends no reason');
+        wrong.push(...readers.after(h, { type: 'tick' }, extra, due));
+      }
+      const was = h.machine.view();
+      const effects = h.feed(input, stream.at);
+      stream.observe(effects);
+      const expected = plain.feed({ ...input, at: stream.at } as Input);
+      wrong.push(...beyondReaders(was, h.machine, effects, plain, expected));
+      wrong.push(...readers.after(h, input, effects, h.now()));
+      if (wrong.length)
+        throw new Error(`seed ${seed}, input ${index} ${JSON.stringify(input)}: ${wrong.join('; ')}`);
+      h.log.length = h.timed.length = 0;
+    }
+    return { named: readers.named, left: readers.left, alone };
+  }
+
+  it('кто вошёл только что, того действующее поколение называет — или его ждут; действия модуля прежние', () => {
+    const sum = { named: 0, left: 0, alone: 0 };
+    for (const seed of range(1, 300)) {
+      const one = both(seed, 3 + (seed % 8), seed % 4 === 0);
+      for (const key of ['named', 'left', 'alone'] as const) sum[key] += one[key];
+    }
+    // Поток доходит до дела: и ждут, и дожидаются, и перестают ждать сами.
+    expect(Math.min(sum.named, sum.left, sum.alone)).toBeGreaterThan(50);
   });
 });
 

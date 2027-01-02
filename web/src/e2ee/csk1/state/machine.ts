@@ -326,6 +326,9 @@ class Engine implements Context, Machine {
         return this.sender.limit();
       case 'repeat':
         return this.sender.repeat();
+      // Чат больше не ждёт читателей: это скажет вид, а делать нечего.
+      case 'readers':
+        return;
       default:
     }
   }
@@ -417,6 +420,7 @@ class Engine implements Context, Machine {
       publish: this.phase === 'running',
       send: this.sender.state,
       hold: this.sender.hold,
+      readers: this.sender.readers?.since ?? null,
       rcp: over ? [] : this.grants.list(),
       ask: over ? [] : this.grants.ask(),
       tiles: over ? [] : roster.insiders.map((member) => ({ member, tile: this.heal.tile(member) })),

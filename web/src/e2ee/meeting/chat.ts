@@ -35,6 +35,11 @@ const SETTLED_MS: Ms = 5000;
 const PATIENCE_MS: Ms = 15_000;
 /** Снимок назвал последнее сообщение, которого здесь нет: оно может быть в пути. */
 const HINT_MS: Ms = 2000;
+/**
+ * Вошедшему по коду ключи дают не в тот же миг, как впустили: сказанное мимо него в первые мгновения — ещё «до входа». А
+ * позже он уже внутри, и на сказанное отвечают при нём (Р-212).
+ */
+const ENTRY_GRACE_MS: Ms = 3000;
 /** Не узнали, принято ли посланное прежней строкой, — спросят ещё раз. */
 const LOOK_MS: Ms = 3000;
 
@@ -391,11 +396,13 @@ export class EncryptedChat implements SealedChat {
     const opened = await chat.open(author, envelope);
     item.tried = true;
     if (this.closed || item.state !== 'waiting' || this.list.get(item.id) !== item) return;
-    if (opened.state === 'no-key' && opened.early && !linked) return this.drop(item, true);
+    // Сказано раньше первого ключа, что дал автор, и этого ключа здесь не будет никогда.
+    if (opened.state === 'no-key' && opened.early && !linked)
+      return item.at < this.letIn + ENTRY_GRACE_MS ? this.drop(item, true) : this.unread(item);
     if (opened.state === 'no-key' || opened.state === 'no-card') return;
+    if (opened.state === 'bad') return this.unread(item);
     item.envelope = '';
     item.held = false;
-    if (opened.state === 'bad') return void (item.state = 'bad');
     if (author === this.me) chat.settle(opened.seq, 'stored');
     const by = asWriter(opened.by);
     const readable = this.read(item, opened);
@@ -407,6 +414,12 @@ export class EncryptedChat implements SealedChat {
       });
   }
 
+  /** Открыть не выйдет никогда: строка остаётся на своём месте, под именем с карточки, — и когда автор уйдёт, тоже. */
+  private unread(item: Item): void {
+    [item.state, item.envelope, item.held] = ['bad', '', false];
+    this.writer(item.author);
+  }
+
   /** Стоят ли в чате знаки «без проверки»: где не проверен никто, об этом говорит шапка. */
   private checks(): boolean {
     const state = this.meeting.encryption.get();
@@ -415,7 +428,8 @@ export class EncryptedChat implements SealedChat {
 
   /**
    * Строки не будет: автор говорил не этому устройству. Сказанное до того, как человека впустили, — то же, что сказанное до
-   * входа: оно в счёте над перепиской. Место его в номерах автора не учтено нарочно: до первого прочитанного дыр не ищут, а
+   * входа: оно в счёте над перепиской. Сказанное при нём, хотя и мимо него, в счёт не идёт: он видит ответы на него, и
+   * строка «не удалось прочитать» подскажет спросить, а число сказало бы неправду. Место его в номерах автора не учтено нарочно: до первого прочитанного дыр не ищут, а
    * между двумя прочитанными честный автор раннего не пишет, — там это пропажа, как его ни назови.
    */
   private drop(item: Item, early = item.at < this.letIn): void {

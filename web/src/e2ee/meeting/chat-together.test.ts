@@ -8,6 +8,7 @@ import { encrypted, encryptMeeting } from '../../core/meeting-encryption';
 import type { OwnRow } from '../../core/recent';
 import { Store } from '../../core/store';
 import { diagnosticsText, recentErrors } from '../../core/support';
+import type { View } from '../csk1/state';
 import { fakeRtc, FakeWorker } from '../media/testing-rtc';
 import { outgoingOf } from '../../ui/encryption/outgoing';
 import { awaiting, unadmitted } from '../../ui/encryption/view';
@@ -443,9 +444,32 @@ describe('люди приходят и уходят', () => {
     }
     await pass(30_000);
     expect(await Promise.all(ends)).toEqual(others.map(() => null));
-    expect(anna!.meeting.waiting.get()).toBe(false);
+    expect(anna!.meeting.waiting.get()).toBeNull();
     const talk = others.map((_, n) => `пока ${n}`);
     expect([saidBy(anna!), saidBy(boris!)]).toEqual([talk, talk]);
+  });
+
+  it('сообщение ждёт вошедшего, потом — и ушедшего: под полем сказано, чего именно, и не раньше полутора секунд', async () => {
+    open();
+    const [anna, boris] = (await meet('Анна', 'Борис')) as [Page, Page];
+    const vera = enter('Вера');
+    const view = () => anna.meeting.encryption.get()!.view as View;
+    for (let left = 200; left && view().readers === null; left--) await pass(10);
+    expect(view()).toMatchObject({ hold: false, readers: expect.any(Number) });
+    // Ядро отвечает, но медленно: поколение, которое назовёт Веру, не встанет ещё долго.
+    core.latency.http = core.latency.socket = 2500;
+    const sending = press(anna, 'заходи');
+    await pass(1450);
+    expect(anna.meeting.waiting.get()).toBeNull();
+    await pass(100);
+    expect(anna.meeting.waiting.get()).toBe('readers');
+    core.latency.http = core.latency.socket = 10;
+    boris.leave();
+    for (let left = 100; left && !view().hold; left--) await pass(10);
+    expect(anna.meeting.waiting.get()).toBe('left');
+    expect(await through(sending)).toBe(true);
+    expect(anna.meeting.waiting.get()).toBeNull();
+    await vera;
   });
 
   it('пришёл по ссылке — прежнее открыли ему те, кто внутри; автор уже ушёл — тоже, и с именем', async () => {
@@ -637,7 +661,7 @@ describe('люди приходят и уходят', () => {
     expect(field(vera)).toEqual(['входи', { unadmitted: true }]);
     const again = press(vera);
     await pass(3000);
-    expect(vera.meeting.waiting.get()).toBe(true);
+    expect(vera.meeting.waiting.get()).toBe('keys');
     admit(vera, gleb);
     expect(await through(again)).toBe(true);
     await pass(3000);
@@ -658,7 +682,7 @@ describe('люди приходят и уходят', () => {
     const sent = sends().length;
     const waiting = vera.say('я здесь');
     await pass(6000);
-    expect([sends().length, vera.meeting.waiting.get()]).toEqual([sent, true]);
+    expect([sends().length, vera.meeting.waiting.get()]).toEqual([sent, 'keys']);
     anna.meeting.keys!.approve(vera.id);
     expect(await through(waiting)).toBeNull();
     await say(boris, 'привет');
@@ -889,7 +913,7 @@ describe('много и по-старому', () => {
       await pass(20_000);
       expect(pageReads()).toEqual([]);
       for (const { meeting } of [anna, boris])
-        expect([meeting.chat.get(), meeting.sealed, meeting.waiting.get()]).toEqual([null, null, false]);
+        expect([meeting.chat.get(), meeting.sealed, meeting.waiting.get()]).toEqual([null, null, null]);
       const { messages } = boris!.meeting.snapshot.get();
       expect([said, messages.map(({ text }) => text)]).toEqual(
         mode ? [expect.any(String), []] : [null, ['привет']],

@@ -19,7 +19,7 @@ import { toHex } from './hex';
 import type { Identity } from './identity';
 import type { ArrivedAboutChat } from './inbox';
 import { type KnownMessage, MessageKeys } from './messages';
-import type { Author, Opened, Sealed, SessionChat } from './ports';
+import type { Author, ChatWait, Opened, Sealed, SessionChat } from './ports';
 import type { Vault } from './vault';
 
 /**
@@ -27,6 +27,8 @@ import type { Vault } from './vault';
  * (`csk1-wire.md` §7.3, §7.4) — и запас.
  */
 const HOLD_MS: Ms = 5000;
+/** Сколько оно ждёт своих читателей — и уходит, дождалось или нет (§7.4, «Чат»; Р-212). */
+const READERS_MS: Ms = 3000;
 /** Отметка после своего сообщения — через полсекунды и не чаще раза в пять секунд (§10.5). */
 const BEAT_AFTER_MS: Ms = 500;
 const BEAT_REST_MS: Ms = 5000;
@@ -36,7 +38,11 @@ const NONCE_BYTES = 12;
 interface Draft {
   kind: number;
   payload: Bytes;
-  until: Ms;
+  /** Когда написано: кого приняли позже, тот этому сообщению — новый. */
+  at: Ms;
+  /** Чего ждёт или ждало, последним словом; `null` — запечатано сразу. */
+  why: ChatWait | null;
+  waits: (why: ChatWait) => void;
   done: (result: Sealed) => void;
 }
 
@@ -73,6 +79,10 @@ export class Chat implements SessionChat {
 
   private readonly drafts: Draft[] = [];
   private cancelWait: (() => void) | null = null;
+  /** До какого мига ждёт первое из ждущих. */
+  private waitsUntil: Ms = -Infinity;
+  /** Дольше всего сообщение ждало своего поколения. */
+  private longest: Ms = 0;
   /** Наибольшее поколение, у которого есть предел отправки: его знает тот, кого в списке уже нет. */
   private limited = 0;
   /** Последнее своё поколение, чей список пуст: ни его, ни прежних не знает никто, кроме меня. */
@@ -181,7 +191,9 @@ export class Chat implements SessionChat {
     else if (input.type === 'gap') this.counted = false;
     else if (input.type === 'snapshot') this.counted = this.online;
     this.live?.authors.noticed();
-    if (this.cancelWait && !this.mustWait()) this.wake();
+    if (!this.cancelWait) return;
+    if (this.waitOf(this.drafts[0]!)?.until !== this.waitsUntil) this.wake();
+    else this.explain();
   }
 
   reconnected(): void {
@@ -191,6 +203,11 @@ export class Chat implements SessionChat {
   /** Последний номер, о котором ядро сказало «принято»: его и называет отметка. */
   get stored(): number {
     return this.taken;
+  }
+
+  /** Самое долгое ожидание сообщения, мс — для служебных сведений. */
+  get longestWait(): Ms {
+    return Math.round(this.longest);
   }
 
   /** Конец сеанса: ключи затёрты, ждущим отвечено. */
@@ -218,15 +235,15 @@ export class Chat implements SessionChat {
 
   // --- страница → чат ---------------------------------------------------------------------------------------------
 
-  seal(kind: number, payload: Uint8Array): Promise<Sealed> {
+  seal(kind: number, payload: Uint8Array, waits: (why: ChatWait) => void = () => {}): Promise<Sealed> {
     if (!this.live) return Promise.resolve({ ok: false, why: 'off' });
     if (payload.length > PAYLOAD_MAX_BYTES) return Promise.resolve({ ok: false, why: 'long' });
     const own = new Uint8Array(payload);
-    const until = this.host.now() + HOLD_MS;
+    const at = this.host.now();
     // Часы — чужой код: сеанс мог кончиться и в них, и ответить потом было бы некому.
     if (this.closed) return Promise.resolve({ ok: false, why: 'off' });
     return new Promise((done) => {
-      this.drafts.push({ kind, payload: own, until, done });
+      this.drafts.push({ kind, payload: own, at, why: null, waits, done });
       this.wake();
     });
   }
@@ -342,12 +359,40 @@ export class Chat implements SessionChat {
   }
 
   /**
-   * Шифратор ещё на поколении, которое знает ушедший или пропавший, — или, наоборот, не знает никто; или не начал вовсе.
+   * До какого мига ждать этому сообщению и чего; `null` — незачем. Читателей ждёт только то, что написано не раньше, чем их
+   * стало не хватать: оно говорится тем, кто здесь был, а принятый потом ему — новый. Поэтому, сколько бы людей ни входило
+   * подряд, дольше `READERS_MS` сообщение из-за них не стоит. Верно сразу после `tick`.
+   */
+  private waitOf({ at }: Draft): { until: Ms; why: ChatWait } | null {
+    const { readers } = this.host.view();
+    const unnamed = readers !== null && readers <= at;
+    if (!this.mustWait()) return unnamed ? { until: at + READERS_MS, why: 'readers' } : null;
+    return { until: at + HOLD_MS, why: this.left() ? 'left' : unnamed ? 'readers' : 'keys' };
+  }
+
+  /** Сказать каждому ждущему, чего оно ждёт, — если оно этого ещё не слышало. */
+  private explain(): void {
+    for (const draft of this.drafts) {
+      const why = this.waitOf(draft)?.why;
+      if (!why || why === draft.why) continue;
+      draft.why = why;
+      this.host.notify(() => draft.waits(why));
+    }
+  }
+
+  /** Шифратор ещё на поколении, которое знает ушедший или пропавший. */
+  private left(): boolean {
+    const { hold, send } = this.host.view();
+    return hold || (!!send && send.active <= this.limited);
+  }
+
+  /**
+   * Шифратор ещё на поколении, которое знает ушедший, — или, наоборот, не знает никто; или не начал вовсе.
    * Верно сразу после `tick`.
    */
   private mustWait(): boolean {
-    const { hold, send, rcp, tiles } = this.host.view();
-    if (hold || !send || send.active <= this.limited) return true;
+    const { send, rcp, tiles } = this.host.view();
+    if (!send || this.left()) return true;
     if (send.active > this.nameless) return false;
     return !this.counted || rcp.length > 0 || (tiles.length > 0 && !this.keepsHistory());
   }
@@ -366,13 +411,22 @@ export class Chat implements SessionChat {
     const { drafts, live, host } = this;
     const [draft] = drafts;
     if (!draft || !live) return;
-    if (this.mustWait() && host.now() < draft.until) {
-      this.cancelWait ??= host.alarm(draft.until, () => this.wake());
-      return;
+    const until = this.waitOf(draft)?.until ?? -Infinity;
+    if (host.now() < until) {
+      this.cancelWait?.();
+      this.waitsUntil = until;
+      this.cancelWait = host.alarm(until, () => this.wake());
+      return this.explain();
     }
     drafts.shift();
+    if (draft.why) this.waited(host.now() - draft.at);
     if (drafts.length) this.wake();
     draft.done(this.mustWait() ? { ok: false, why: 'hold' } : await this.sealed(live, draft));
+  }
+
+  private waited(ms: Ms): void {
+    this.host.count('chat_waited');
+    this.longest = Math.max(this.longest, ms);
   }
 
   private async sealed(live: Live, { kind, payload }: Draft): Promise<Sealed> {

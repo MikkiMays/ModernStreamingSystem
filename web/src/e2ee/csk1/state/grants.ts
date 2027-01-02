@@ -1,7 +1,7 @@
 import { RCP_MAX } from './constants';
 import type { Pinned } from './cards';
 import type { Context } from './machine';
-import type { Hid, Member } from './types';
+import type { Hid, Member, Ms } from './types';
 
 /**
  * Кому устройство выдаёт свой ключ (§6). Решает только оно само; ни одно поле снимка основанием не служит — сведения
@@ -10,7 +10,8 @@ import type { Hid, Member } from './types';
  * Выдача липкая: попавший в `Rcp` остаётся там до своего ухода, даже если основание исчезло.
  */
 export class Grants {
-  private readonly rcp = new Set<Member>();
+  /** Получатели — и миг, когда каждый им стал. */
+  private readonly rcp = new Map<Member, Ms>();
   /** У строки устройства уже был хоть один получатель: основание **A** израсходовано навсегда. */
   private ever = false;
 
@@ -25,12 +26,17 @@ export class Grants {
   }
 
   members(): IterableIterator<Member> {
-    return this.rcp.values();
+    return this.rcp.keys();
   }
 
   /** Получатели по возрастанию номера строки. */
   list(): Member[] {
-    return [...this.rcp].sort();
+    return [...this.rcp.keys()].sort();
+  }
+
+  /** Когда кто стал получателем. */
+  entries(): IterableIterator<[Member, Ms]> {
+    return this.rcp.entries();
   }
 
   /** Получатель ушёл — единственный выход из `Rcp` (§6 п. 4). */
@@ -51,7 +57,7 @@ export class Grants {
       for (const card of waiting) {
         if (this.rcp.size >= RCP_MAX) return;
         if (this.rcp.has(card.member) || !this.based(card, vouched)) continue;
-        this.rcp.add(card.member);
+        this.rcp.set(card.member, this.ctx.now);
         this.ever = true;
         this.vouch(card.member, vouched);
         moved = true;
@@ -72,6 +78,18 @@ export class Grants {
   isAsking(member: Member): boolean {
     const card = this.ctx.cards.get(member);
     return card !== null && this.isCandidate(card) && !this.based(card, this.vouched());
+  }
+
+  /**
+   * Слово о ком-то ещё в пути (§7.4, «Чат»): кандидат был здесь до меня, основания у него нет, а от получателя, чей список
+   * основанием бы стал, опоры я ещё не принял. Опоры дали все — кто остался без основания, тот и правда ждёт у двери.
+   */
+  get awaitsWord(): boolean {
+    const { roster, receiver } = this.ctx;
+    if (!this.candidates().some(({ member }) => roster.wasHere(member))) return false;
+    return [...this.rcp.keys()].some(
+      (member) => roster.inside(member) && !receiver.hasBase(member) && this.mayVouch(member),
+    );
   }
 
   debug(): unknown {
@@ -110,17 +128,22 @@ export class Grants {
 
   private vouched(): Set<Hid> {
     const vouched = new Set<Hid>();
-    for (const member of this.rcp) this.vouch(member, vouched);
+    for (const member of this.rcp.keys()) this.vouch(member, vouched);
     return vouched;
   }
 
   /**
-   * Записи списка поручителя. У устройства со ссылкой поручителем бывает только тот, кого оно само проверило ссылкой
-   * (§6 п. 3, инвариант 10): впущенный кликом другого гостя не приведёт.
+   * Может ли получатель быть поручителем. У устройства со ссылкой — только тот, кого оно само проверило ссылкой (§6 п. 3,
+   * инвариант 10): впущенный кликом другого гостя не приведёт.
    */
+  private mayVouch(member: Member): boolean {
+    const { config, cards } = this.ctx;
+    return !config.hasLink || cards.get(member)?.linked === true;
+  }
+
+  /** Записи списка поручителя. */
   private vouch(member: Member, vouched: Set<Hid>): void {
-    const { config, cards, receiver } = this.ctx;
-    if (config.hasLink && !cards.get(member)?.linked) return;
-    for (const hid of receiver.listOf(member)) vouched.add(hid);
+    if (!this.mayVouch(member)) return;
+    for (const hid of this.ctx.receiver.listOf(member)) vouched.add(hid);
   }
 }

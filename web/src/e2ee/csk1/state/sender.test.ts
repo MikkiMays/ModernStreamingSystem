@@ -5,6 +5,7 @@ import {
   type Harness,
   harness,
   hidOf,
+  keyOf,
   ME,
   metrics,
   range,
@@ -969,5 +970,232 @@ describe('отправитель: конец', () => {
       h.feed(posted(last(h).id));
     }
     expect(last(h).list).toEqual(range(51, 64).map(hidOf));
+  });
+});
+
+describe('чат ждёт своих читателей (§7.4, «Чат»; Р-212)', () => {
+  /** С какого мига ждут читателей. */
+  const since = ({ machine }: Harness) => machine.view().readers;
+  /** Написанное сейчас ждало бы — чего бы то ни было. */
+  const holds = (h: Harness) => h.machine.view().hold || since(h) !== null;
+  /** Сказанное сейчас ушло бы поколением, которое называет эту строку. */
+  const named = (h: Harness, n: number) => {
+    const { active } = h.machine.view().send!;
+    const use = built(h).find(({ g }) => g === active)!;
+    return use.list.includes(hidOf(n));
+  };
+
+  describe('получатель ещё не назван', () => {
+    it('ждёт с мига приёма до перехода на поколение, которое его называет', () => {
+      const h = settled([1]);
+      expect(holds(h)).toBe(false);
+      join(h, 2, [1, 2], 2);
+      expect([holds(h), named(h, 2)]).toEqual([true, false]);
+      h.advance(140);
+      expect(last(h)).toMatchObject({ g: 2, list: hids(1, 2) });
+      h.feed(posted(last(h).id));
+      h.advance(149);
+      expect([holds(h), named(h, 2)]).toEqual([true, false]);
+      h.advance(1);
+      expect([holds(h), named(h, 2)]).toEqual([false, true]);
+    });
+
+    it('ядро молчит — ждёт три секунды от приёма и перестаёт само', () => {
+      const h = settled([1]);
+      join(h, 2, [1, 2], 2);
+      h.advance(2999);
+      expect(holds(h)).toBe(true);
+      h.advance(1);
+      expect([holds(h), named(h, 2)]).toEqual([false, false]);
+      // Дольше ждать нечего — и срока этого больше нет.
+      h.advance(60_000);
+      expect(holds(h)).toBe(false);
+    });
+
+    it('у каждого вошедшего три секунды свои', () => {
+      const h = settled([1]);
+      join(h, 2, [1, 2], 2);
+      const second = h.now();
+      h.advance(2000);
+      join(h, 3, [1, 2, 3], 3);
+      const third = h.now();
+      // Пока ждут обоих, названа ранняя из причин; кончилась она — поздняя. Ухода здесь нет, и `hold` ни при чём.
+      h.advance(999);
+      expect(since(h)).toBe(second);
+      h.advance(1);
+      expect(h.machine.view()).toMatchObject({ readers: third, hold: false });
+      h.advance(1999);
+      expect(since(h)).toBe(third);
+      h.advance(1);
+      expect(since(h)).toBeNull();
+    });
+
+    it('построенное раньше приёма его не называет: ждёт следующего', () => {
+      const h = settled([1]);
+      join(h, 2, [1, 2], 2);
+      h.advance(100);
+      join(h, 3, [1, 2, 3], 3);
+      h.feed(posted(last(h).id));
+      h.advance(150);
+      expect(h.machine.view().send!.active).toBe(2);
+      expect([holds(h), named(h, 2), named(h, 3)]).toEqual([true, true, false]);
+      h.advance(350);
+      h.feed(posted(last(h).id));
+      h.advance(150);
+      expect([holds(h), named(h, 3)]).toEqual([false, true]);
+    });
+
+    it('на старте поколение 1 называет всех, кого устройство приняло: ждать некого', () => {
+      expect(holds(started([1, 2]))).toBe(false);
+      expect(holds(started())).toBe(false);
+    });
+  });
+
+  describe('первые мгновения после старта', () => {
+    /** Старт, в котором карточки уже есть: `linked` — у кого из них верно доказательство ссылки. */
+    const begin = (inside: number[], linked: number[], config = {}) => {
+      const h = harness(config);
+      h.feed(socket(true));
+      for (const n of inside) h.feed(cardOf(n, { linked: linked.includes(n) }));
+      h.feed(snapshotOf(1, inside));
+      h.feed({ type: 'armed' });
+      return h;
+    };
+
+    it('за вошедшего по коду ещё не поручились — ждёт, а потом ждёт поколения, которое его называет', () => {
+      const h = begin([1, 2], [1]);
+      expect(h.machine.view()).toMatchObject({ rcp: rows(1), ask: rows(2), readers: -Infinity, hold: false });
+      h.feed(posted(last(h).id));
+      h.advance(200);
+      h.feed(keyOf(1, 5, { to: [2] }));
+      // Принят он только что, а ждёт его всё, что написано: оно говорилось и ему.
+      expect(h.machine.view()).toMatchObject({ rcp: rows(1, 2), readers: -Infinity });
+      h.advance(500);
+      h.feed(posted(last(h).id));
+      h.advance(149);
+      expect(holds(h)).toBe(true);
+      h.advance(1);
+      expect([holds(h), named(h, 2)]).toEqual([false, true]);
+    });
+
+    it('принят позже трёх секунд от старта — он новый, как всякий, хотя и был здесь раньше', () => {
+      const h = begin([1, 2], [1]);
+      h.feed(posted(last(h).id));
+      h.advance(2990);
+      expect(since(h)).toBe(-Infinity);
+      h.advance(10);
+      expect(since(h)).toBeNull();
+      h.feed(keyOf(1, 5, { to: [2] }));
+      expect(h.machine.view()).toMatchObject({ rcp: rows(1, 2), readers: START + 3000 });
+    });
+
+    it('опору дали все, кто мог поручиться, а его не назвал никто — он и правда у двери: его не ждут', () => {
+      const h = begin([1, 2, 3], [1, 3]);
+      h.feed(keyOf(1, 5, { to: [3] }));
+      expect(holds(h)).toBe(true);
+      h.feed(keyOf(3, 5, { to: [1] }));
+      expect(h.machine.view()).toMatchObject({ ask: rows(2), readers: null });
+    });
+
+    it('опоры нет три секунды от старта — перестаёт само', () => {
+      const h = begin([1, 2], [1]);
+      h.feed(posted(last(h).id));
+      h.advance(2999);
+      expect(holds(h)).toBe(true);
+      h.advance(1);
+      expect(holds(h)).toBe(false);
+    });
+
+    it('все, кто был здесь, уже получатели — не ждёт, хотя опоры ещё нет ни одной', () => {
+      expect(holds(begin([1, 2], [1, 2]))).toBe(false);
+    });
+
+    it('поручиться некому: со ссылкой внутри никого, или впущенный по ней не проверен', () => {
+      expect(holds(begin([1, 2], []))).toBe(false);
+      const h = begin([1, 2], []);
+      h.feed({ type: 'approve', member: row(1) });
+      // Впущенный кликом назван не сразу — это первая причина; слова же его для устройства со ссылкой не основание.
+      expect(holds(h)).toBe(true);
+      h.advance(500);
+      h.feed(posted(last(h).id));
+      h.advance(150);
+      expect(holds(h)).toBe(false);
+    });
+
+    it('вошёл после меня — ждёт у двери, как всякий новый: не ждёт', () => {
+      const h = begin([1], [1]);
+      h.feed(snapshotOf(2, [1, 2]));
+      h.feed(cardOf(2, { linked: false }));
+      expect(h.machine.view()).toMatchObject({ ask: rows(2), readers: null });
+    });
+
+    it('без секрета ссылки поручиться может любой получатель', () => {
+      const h = begin([1, 2], [], { hasLink: false });
+      expect(h.machine.view()).toMatchObject({ rcp: [], readers: null });
+      h.feed({ type: 'approve', member: row(1) });
+      h.advance(500);
+      h.feed(posted(last(h).id));
+      h.advance(150);
+      expect(h.machine.view()).toMatchObject({ rcp: rows(1), send: { active: 2 }, readers: -Infinity });
+      h.feed(keyOf(1, 5));
+      expect(holds(h)).toBe(false);
+    });
+
+    it('тот, за кого ждали, вышел, или вышел тот, кто мог поручиться, — ждать больше нечего', () => {
+      const waited = begin([1, 2], [1]);
+      waited.feed(snapshotOf(2, [1]));
+      expect(holds(waited)).toBe(false);
+      const voucher = begin([1, 2], [1]);
+      voucher.feed(snapshotOf(2, [2]));
+      expect(holds(voucher)).toBe(false);
+    });
+
+    it('карточки строки ещё нет — о ней ничего не известно, и её не ждут', () => {
+      expect(holds(started([1, 2], { cards: [] }))).toBe(false);
+    });
+  });
+
+  describe('вместе с уходом', () => {
+    /** Пока чат не ждёт, действующее поколение не знает ушедший и называет всех, кто вошёл только что. */
+    const sound = (h: Harness, gone: number, seenAt: number, joined: number) => {
+      if (holds(h)) return;
+      if (h.now() >= seenAt) {
+        const { active } = h.machine.view().send!;
+        expect(built(h).find(({ g }) => g === active)!.at).toBeGreaterThanOrEqual(seenAt - START);
+        expect(named(h, gone)).toBe(false);
+      }
+      expect(named(h, joined)).toBe(true);
+    };
+    const play = (leaveAt: number, joinAt: number) => {
+      const h = settled([1, 2]);
+      const from = h.now();
+      let seq = 1;
+      let inside = [1, 2];
+      let seenAt = Infinity;
+      let open = 0;
+      for (let at = 0; at <= 3000; at += 10) {
+        if (at === leaveAt) [inside, seenAt] = [inside.filter((n) => n !== 2), from + at + 1000];
+        if (at === joinAt) inside = [...inside, 3];
+        if (at === leaveAt || at === joinAt) h.feed(snapshotOf(++seq, inside));
+        if (at === joinAt) h.feed(cardOf(3));
+        // Ядро подтверждает команду через 50 мс.
+        const { effect, at: sentAt } = h.timed.findLast((it) => isPost(it.effect))!;
+        if (isPost(effect) && h.now() === sentAt + 50) h.feed(posted(effect.id));
+        h.feed({ type: 'tick' });
+        if (at >= joinAt) sound(h, 2, seenAt, 3);
+        if (!holds(h)) open++;
+        h.advance(10);
+      }
+      expect(holds(h)).toBe(false);
+      return open;
+    };
+
+    it('вошёл, пока другой уходит, и ушёл, пока другой входит: ни одно правило другого не ослабляет', () => {
+      for (const [leaveAt, joinAt] of [
+        ...[0, 50, 100, 150, 250, 400].map((at) => [at, 0] as const),
+        ...[500, 900, 990, 1000, 1050, 1100, 1200, 1400].map((at) => [0, at] as const),
+      ])
+        expect(play(leaveAt, joinAt), `${leaveAt} ${joinAt}`).toBeGreaterThan(0);
+    });
   });
 });

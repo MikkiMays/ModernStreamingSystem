@@ -90,9 +90,6 @@ export function amid(state: EncryptionState, away: ReadonlySet<string>): Encrypt
   return { ...state, view: { ...view, tiles, overall: excused ? 'ok' : view.overall } };
 }
 
-/** Шифрует ли устройство уже своим ключом. Иначе сообщение ждёт первых ключей, а не смены прежних. */
-export const sends = (state: EncryptionState): boolean => !!running(state)?.send?.active;
-
 const over = ({ phase }: EncryptionState) => phase === 'failed' || phase === 'ended';
 
 export type MarkKind = 'secured' | 'mixed' | 'unchecked' | 'settling' | 'asking' | 'nokey';

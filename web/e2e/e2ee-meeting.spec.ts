@@ -586,6 +586,7 @@ test('чат шифрованной встречи: двое, вошедшая �
     ...{ hello: `firstkedr${run}`, answer: `secondkedr${run}`, late: `thirdkedr${run}` },
     ...{ door: `fourthkedr${run}`, reply: `fifthkedr${run}` },
     ...{ guest: `sixthkedr${run}`, after: `seventhkedr${run}` },
+    ...{ returned: `eleventhkedr${run}`, again: `twelfthkedr${run}` },
     ...{
       long: `eighthkedr${run}`,
       longer: `ninthkedr${run}`,
@@ -596,6 +597,7 @@ test('чат шифрованной встречи: двое, вошедшая �
   const phrase = (word: keyof typeof words) => `Слово ${words[word]} для всех`;
   const [hello, answer, late] = [phrase('hello'), phrase('answer'), phrase('late')];
   const [door, reply, guest, after] = [phrase('door'), phrase('reply'), phrase('guest'), phrase('after')];
+  const [returned, again] = [phrase('returned'), phrase('again')];
   const unread = /Не удалось прочитать|Расшифровываем|не дошло/;
   try {
     const { link, code } = await test.step('1. двое пишут друг другу', async () => {
@@ -672,18 +674,27 @@ test('чат шифрованной встречи: двое, вошедшая �
       });
     });
 
-    await test.step('5. перезагрузили страницу: разговор на месте, и своё — справа', async () => {
+    await test.step('5. перезагрузили страницу и сразу написали: прочли все, разговор на месте, и своё — справа', async () => {
       const whole = [hello, answer, late, door, reply, guest, after];
-      for (const [one, own] of [
-        [boris, [answer, reply]],
-        [anna, [hello, door, after]],
+      for (const [one, own, first] of [
+        [boris, [answer, reply], returned],
+        [anna, [hello, door, after], again],
       ] as const) {
         await one.page.reload();
+        // Не дожидаясь ничего: едва поле приняло слова. О вошедшем по коду эта страница ещё не знает, а он прочтёт (Р-212).
+        await write(one, first);
+        const pressed = Date.now();
+        await everyoneReads([gleb, one === anna ? boris : anna, one], first);
+        test.info().annotations.push({
+          type: 'замер',
+          description: `${one.name}: сообщение сразу после перезагрузки: у всех через ${Date.now() - pressed} мс`,
+        });
+        whole.push(first);
         await connected(one.page);
         for (const text of whole) await everyoneReads([one], text);
         const log = await chat(one.page);
         await expect(log.locator('.message.own .message-body')).toHaveText(
-          own.map((text) => new RegExp(text)),
+          [...own, first].map((text) => new RegExp(text)),
         );
         await expect(log.getByText(unread)).toHaveCount(0);
       }
@@ -691,7 +702,7 @@ test('чат шифрованной встречи: двое, вошедшая �
       const log = await chat(gleb.page);
       await expect(log.getByText('До вашего входа здесь было 5 сообщений.')).toBeVisible();
       await expect(log.getByText(unread)).toHaveCount(0);
-      await expect(log.locator('.message')).toHaveCount(2);
+      await expect(log.locator('.message')).toHaveCount(4);
     });
 
     await test.step('6. место в ленте: внизу — за новым, выше — там же, своё сообщение — снова внизу', async () => {
