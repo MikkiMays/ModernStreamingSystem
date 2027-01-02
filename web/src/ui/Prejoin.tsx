@@ -24,14 +24,14 @@ import { markJoinAdmitted, markJoinStart, notePermission, notePrejoin } from '..
 import { beginInviteCopy, inviteLink } from '../core/invite-copy';
 import { freshLinkSecret } from '../core/link-fragment';
 import { encryptionAbility, encryptionOffered, entryFailure } from '../core/meeting-encryption';
-import { createChoice, rememberCreateChoice } from '../core/encryption-choice';
-import { modeRefusal, NEW, noteLinkSecret, noteName } from '../core/meeting-mode';
+import { modeRefusal, NEW, noteLinkSecret, noteName, type MeetingKind } from '../core/meeting-mode';
+import { serverInfo } from '../core/session';
 import { HelpButton } from './support/HelpButton';
 import { MeetingElsewhere } from './MeetingElsewhere';
 import { ServersFull } from './ServersFull';
-import { EncryptionSwitch } from './encryption/EncryptionSwitch';
 import { EntryLabel } from './encryption/EntryLabel';
 import { LinkQuestion } from './encryption/LinkQuestion';
+import { SealedNote } from './encryption/SealedNote';
 import { Button, Dialog, Field, IconButton, Input, Popover, Segmented, Switch } from './kit';
 import { BackgroundPicker, useBackgroundSupport } from './BackgroundPicker';
 import { useBackgroundPreview } from './useBackgroundPreview';
@@ -45,11 +45,11 @@ class NotCreated extends FriendlyError {}
 
 export function Prejoin({
   destination,
+  kind,
   onBack,
   onJoin,
   onElsewhere,
 }: {
-  destination: Destination | null;
   onBack: () => void;
   onJoin: (
     admission: Admission,
@@ -66,8 +66,14 @@ export function Prejoin({
    * туда дороги нет (встреча идёт в другой вкладке или окне).
    */
   onElsewhere?: (meeting: ElsewhereMeeting) => Promise<boolean>;
-}) {
+} & (
+  | { destination: Destination; kind?: undefined }
+  /** Новая встреча: какая — выбрано на главной (Р-210); экран этого не меняет, и передумать — значит вернуться туда. */
+  | { destination: null; kind: MeetingKind }
+)) {
   const { t } = useTranslation();
+  /** Создаётся шифрованная. На весь показ одно и то же: от ответов сервера и проверок это не зависит. */
+  const sealed = !destination && kind === 'sealed';
   const [name, setName] = useState(localStorage.getItem('cord:name') ?? '');
   /** Курсор в поле имени — только пока имени нет; дальше его ставит сам человек (слово владельца, 23.12.2026). */
   const [askName] = useState(!name.trim());
@@ -79,18 +85,6 @@ export function Prejoin({
   const [settings, setSettings] = useState(false);
   const [approvalRequired, setApprovalRequired] = useState(false);
   const [integrationsAllowed, setIntegrationsAllowed] = useState(true);
-  const offer = useStore(encryptionOffered);
-  const ability = useStore(encryptionAbility);
-  /** Переключатель шифрования, если его трогали на этом показе; нет — прошлый выбор или предложение сервера. */
-  const [choice, setChoice] = useState<boolean | null>(null);
-  const encrypting = offer !== 'off' && ability !== 'cannot' && (choice ?? createChoice(offer));
-  /** Как переключатель стоял, когда человек нажал «Начать»: повторы из окон «заняты» и «вы уже во встрече» — о том же. */
-  const asked = useRef(false);
-  /** Каким переключатель был, пока сервер шифрование предлагал: он мог погаснуть у человека на глазах — включённым. */
-  const wanted = useRef(false);
-  useEffect(() => {
-    if (offer !== 'off') wanted.current = encrypting;
-  }, [offer, encrypting]);
   /** О чём ссылка спорит с памятью устройства (Р-199). Память меняет и соседняя вкладка. */
   const [dispute, setDispute] = useState(() => linkDispute(destination));
   useEffect(() => {
@@ -173,8 +167,8 @@ export function Prejoin({
   */
   const why = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (error && !destination && asked.current) why.current?.scrollIntoView?.({ block: 'center' });
-  }, [error, destination]);
+    if (error && sealed) why.current?.scrollIntoView?.({ block: 'center' });
+  }, [error, sealed]);
   /** Вход из аккаунта во встречу беседы (шаг 6): имя — из Telegram, поле имени закрыто. */
   const nameFromTelegram = destination?.kind === 'account' && 'place' in destination.target;
   /** Имени нет — вход заперт. У встречи беседы имя — из Telegram: пустое имя устройства ей не помеха. */
@@ -222,35 +216,29 @@ export function Prejoin({
                     ? { preferredNode, measurements, ...(manual ? { manual: true } : {}) }
                     : {}),
                 };
-                return asked.current
-                  ? createEncrypted(data, leave)
-                  : publicApi
-                      .create(outspoken() ? { ...data, e2ee: false } : data, leave)
-                      .then((admission) => brandNew(admission, null));
+                return sealed ? createEncrypted(data, leave) : createOpen(data, leave);
               });
   /**
-   * Переключатель есть и слушается: об открытой встрече говорят вслух. Молчание сервер читает по своему режиму, а он мог
-   * смениться на `default`, пока страница открыта, — вышла бы зашифрованная, и без секрета в ссылке.
+   * Новая обычная встреча. Вид назван вслух, что бы страница о сервере ни знала: молчание он читает по своему режиму, а тот
+   * мог стать `default`, пока она открыта, — вышла бы шифрованная, о которой не просили, и без секрета в ссылке.
    */
-  const outspoken = () => encryptionOffered.get() !== 'off' && encryptionAbility.get() !== 'cannot';
+  const createOpen = (data: Parameters<typeof publicApi.create>[0], leave?: string) =>
+    publicApi.create({ ...data, e2ee: false }, leave).then((admission) => brandNew(admission, null));
   /**
-   * Новая шифрованная встреча (Р-194) — по переключателю. Секрет её ссылки рождается здесь и с устройства не уходит. Сервер
-   * вместо неё создал открытую — та закрыта, и человек знает, что встреча не начата.
+   * Новая шифрованная встреча (Р-194). Секрет её ссылки рождается здесь и с устройства не уходит. Сервер вместо неё создал
+   * открытую — та закрыта, и человек знает, что встреча не начата.
    *
-   * Переключатель был включён, а к запросу погас (сервер передумал, проверка сказала «не умеет») — открытая встреча вместо
-   * шифрованной не создаётся: о ней не просили. Сервер передумал — об этом сказано, и следующее нажатие создаёт открытую.
+   * ШИФРОВАННАЯ — ИЛИ НИКАКОЙ (Р-210). Запрос отсюда один, и вид в нём один; всё остальное — отказ. Сервер таких встреч не
+   * предлагает или ещё не сказал — его спрашивают сейчас, с каждым нажатием заново, и запомненный прошлый ответ не в счёт.
    */
   const createEncrypted = async (data: Parameters<typeof publicApi.create>[0], leave?: string) => {
-    if (encryptionOffered.get() === 'off') {
-      wanted.current = false;
-      // Открытая — другая встреча для сервера, чем та, о которой просили раньше.
-      commandId.current = crypto.randomUUID();
-      throw new FriendlyError(t(($) => $.meeting.entry.withdrawn));
-    }
-    if (encryptionAbility.get() === 'cannot') throw new FriendlyError(t(($) => $.prejoin.encryption.cannot));
+    const able = () => encryptionAbility.get() !== 'cannot';
+    if (able() && encryptionOffered.get() === 'off') await serverInfo();
+    if (!able()) throw new FriendlyError(t(($) => $.prejoin.encryption.cannot));
+    if (encryptionOffered.get() === 'off') throw new NotCreated(t(($) => $.meeting.entry.notOffered));
     const secret = freshLinkSecret();
     const admission = await publicApi.create({ ...data, e2ee: true }, leave).catch((e: unknown) => {
-      throw withoutAbility(e);
+      throw notSealed(e);
     });
     noteLinkSecret(brandNew(admission, 'created').roomId, secret);
     return admission;
@@ -274,10 +262,13 @@ export function Prejoin({
       : new FriendlyError(t(($) => $.failure.places.join));
   };
   /**
-   * Ядро не увидело умения шифровать и не создало ничего. Слова входа («Эта встреча зашифрована…») — о чужой встрече, а
-   * здесь её начинали: страница не умеет — сказано, откуда можно, не успела проверить — можно повторить.
+   * Ядро шифрованную не создало — и ничего вместо неё. Оно их выключило, а страница ещё не знала — слова те же, что и по его
+   * ответу о себе. Не увидело умения шифровать: слова входа («Эта встреча зашифрована…») — о чужой встрече, а здесь её
+   * начинали; страница не умеет — сказано, откуда можно, не успела проверить — можно повторить.
    */
-  const withoutAbility = (e: unknown) => {
+  const notSealed = (e: unknown) => {
+    if ((e as { code?: unknown } | null)?.code === 'E2EE_UNAVAILABLE')
+      return new NotCreated(t(($) => $.meeting.entry.notOffered));
     const said = entryFailure(e);
     if (said === e) return e;
     return encryptionAbility.get() === 'cannot'
@@ -338,10 +329,7 @@ export function Prejoin({
    * спрашивали — решение есть у обеих кнопок.
    */
   const start = (take = false) => {
-    if (!busy) {
-      asked.current = encrypting || (offer === 'off' && wanted.current);
-      withLink.current = dispute === 'asks' ? take : undefined;
-    }
+    if (!busy) withLink.current = dispute === 'asks' ? take : undefined;
     void submit();
   };
   /** Память устройства стала другой, а на экране прежнее: то, что нажали, — уже не о том. Сначала показать новое. */
@@ -693,17 +681,7 @@ export function Prejoin({
                 }}
                 label={t(($) => $.prejoin.integrations)}
               />
-              {offer !== 'off' && (
-                <EncryptionSwitch
-                  on={encrypting}
-                  cannot={ability === 'cannot'}
-                  onChange={(on) => {
-                    setChoice(on);
-                    rememberCreateChoice(on);
-                    commandId.current = crypto.randomUUID();
-                  }}
-                />
-              )}
+              {sealed && <SealedNote />}
               {/* Узел выбран руками в «Настройки → Сервер» (R200): видно до создания, сброс — в «Авто». */}
               {manual && (
                 <p className="prejoin-server" data-testid="prejoin-server">
@@ -731,8 +709,7 @@ export function Prejoin({
               {error}
             </p>
           )}
-          {/* Только пока переключатель включён: иначе «ещё раз» создало бы открытую. */}
-          {error && notCreated && encrypting && (
+          {error && notCreated && (
             <Button className="prejoin-again" disabled={busy} onClick={() => start()}>
               {t(($) => $.prejoin.encryption.again)}
             </Button>

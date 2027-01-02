@@ -670,7 +670,7 @@
       "failedAgain": "Impossible de démarrer le chiffrement : il n'était pas prêt à temps. Réessayez",
       "unsupported": "Cette réunion est chiffrée. Pour l'instant, vous ne pouvez rejoindre de telles réunions que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "notCreated": "Le serveur n'a pas créé de réunion chiffrée. La réunion n'a pas commencé",
-      "withdrawn": "Le serveur ne propose plus de réunions chiffrées. La nouvelle réunion ne sera pas chiffrée",
+      "notOffered": "Le serveur ne crée pas de réunions chiffrées pour le moment. La réunion n'a pas commencé",
       "downgrade": {
         "title": "Ne rejoignez pas cette réunion",
         "link": "Le lien mène à une réunion chiffrée, mais le serveur indique qu'elle ne l'est pas. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité et demandez-lui un nouveau lien",
@@ -2914,6 +2914,11 @@
       "join": "Rejoindre",
       "create": "Nouvelle réunion",
       "creationClosed": "La création de réunions est temporairement indisponible sur ce serveur.",
+      "sealed": {
+        "title": "Réunion chiffrée",
+        "line": "Seuls les participants peuvent voir et entendre",
+        "closed": "Indisponible pour le moment"
+      },
       "unavailable": "Le serveur est indisponible. Vérifiez votre connexion.",
       "retry": "Réessayer"
     },
@@ -2999,7 +3004,6 @@
     "approval": "Avec votre accord",
     "integrations": "Autoriser les intégrations pour tous les participants",
     "encryption": {
-      "label": "Chiffrement de bout en bout",
       "on": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Le chat, les fichiers et le tableau blanc y sont désactivés",
       "onWithChat": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Les fichiers et le tableau blanc y sont désactivés",
       "unavailable": "Pour l'instant, uniquement sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",

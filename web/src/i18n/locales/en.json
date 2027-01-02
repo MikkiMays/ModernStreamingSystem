@@ -669,7 +669,7 @@
       "failedAgain": "Couldn't start encryption: it wasn't ready in time. Try again",
       "unsupported": "This meeting is encrypted. For now, you can join such meetings only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "notCreated": "The server didn't create an encrypted meeting. The meeting hasn't started",
-      "withdrawn": "The server no longer offers encrypted meetings. A new meeting won't be encrypted",
+      "notOffered": "The server isn't creating encrypted meetings right now. The meeting hasn't started",
       "downgrade": {
         "title": "Don't join this meeting",
         "link": "The link leads to an encrypted meeting, but the server says it isn't encrypted. That shouldn't happen. Tell the person who invited you and ask for a new link",
@@ -2883,6 +2883,11 @@
       "join": "Join",
       "create": "New meeting",
       "creationClosed": "Creating meetings is temporarily unavailable on this server.",
+      "sealed": {
+        "title": "Encrypted meeting",
+        "line": "Only participants can see and hear it",
+        "closed": "Not available right now"
+      },
       "unavailable": "The server is unavailable. Check your connection.",
       "retry": "Retry"
     },
@@ -2967,7 +2972,6 @@
     "approval": "With approval",
     "integrations": "Allow all participants to use integrations",
     "encryption": {
-      "label": "End-to-end encryption",
       "on": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Chat, files and the whiteboard are off in it",
       "onWithChat": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Files and the whiteboard are off in it",
       "unavailable": "For now, only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",

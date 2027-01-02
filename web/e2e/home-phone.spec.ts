@@ -25,13 +25,35 @@ const NOTCH = { top: 47, bottom: 34 };
 
 test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 
-async function open(context: BrowserContext, page: Page, url = '/', { meeting = false, fresh = false } = {}) {
-  const scene = { login: false, me: null, meeting };
+/**
+ * Плита «Шифрованная встреча» (Р-210): `shown` — сервер такие встречи предлагает; `reason` — предлагает, а страница не
+ * умеет, и на плите самая длинная её строка. Не названо — ядро о шифровании молчит: плиты не видно, место под неё занято.
+ * Обе — в «Новогодней»: над входом гирлянда, и места под него там меньше всего.
+ */
+type Plate = 'shown' | 'reason';
+
+async function open(
+  context: BrowserContext,
+  page: Page,
+  url = '/',
+  { meeting = false, fresh = false, plate }: { meeting?: boolean; fresh?: boolean; plate?: Plate } = {},
+) {
+  const scene = { login: false, me: null, meeting, ...(plate ? { capabilities: { e2ee: 'optin' } } : {}) };
   await prepare(context, scene);
   // Знакомство — свежему человеку: `prepare` отмечает его пройденным, эта строка — следом за ней.
   if (fresh) await context.addInitScript(() => localStorage.removeItem('cord:onboarding:v1'));
+  if (plate)
+    await context.addInitScript((plate) => {
+      localStorage.setItem('cord:e2ee:offer', 'optin');
+      localStorage.setItem('cord:theme', 'dark');
+      localStorage.setItem('cord:palette', 'newyear');
+      if (plate === 'reason') Object.defineProperty(navigator, 'locks', { value: undefined });
+    }, plate);
   await fake(page, scene);
   await page.goto(url);
+  const sealed = page.locator('.home-entry__sealed');
+  if (plate === 'shown') await expect(sealed).toBeEnabled();
+  if (plate === 'reason') await expect(sealed).toBeDisabled({ timeout: 15_000 });
 }
 
 /** Вырез — до загрузки: страница сразу встаёт так, как встала бы на телефоне. */
@@ -53,36 +75,72 @@ async function notch(context: BrowserContext, page: Page) {
 
 const box = async (page: Page, selector: string) => (await page.locator(selector).first().boundingBox())!;
 const pageHeight = (page: Page) => page.evaluate(() => document.scrollingElement!.scrollHeight);
+const withoutHint = (context: BrowserContext) =>
+  context.addInitScript(() => localStorage.setItem('cord:install-hint:dismissed', '1'));
+
+async function fits(page: Page, height: number) {
+  await expect(page.locator('.home-about')).toBeVisible();
+  await expect(page.locator('.install-hint')).toHaveCount(0);
+  expect(await pageHeight(page), 'страница не выше экрана').toBeLessThanOrEqual(height);
+  const about = await box(page, '.home-about');
+  expect(about.y + about.height, '«О программе» в экране').toBeLessThanOrEqual(height);
+}
 
 for (const phone of PHONES) {
   test.describe(phone.name, () => {
     test.use({ viewport: { width: phone.width, height: phone.height } });
 
-    test('without the «Домой» hint the home fits the screen, footer included', async ({ context, page }) => {
-      await context.addInitScript(() => localStorage.setItem('cord:install-hint:dismissed', '1'));
-      await open(context, page);
-      await expect(page.locator('.home-about')).toBeVisible();
-      await expect(page.locator('.install-hint')).toHaveCount(0);
-      expect(await pageHeight(page), 'страница не выше экрана').toBeLessThanOrEqual(phone.height);
-      const about = await box(page, '.home-about');
-      expect(about.y + about.height, '«О программе» в экране').toBeLessThanOrEqual(phone.height);
-    });
+    for (const [named, plate] of [
+      ['', undefined],
+      [', with the «Шифрованная встреча» plate', 'shown'],
+    ] as const) {
+      test(`without the «Домой» hint the home fits the screen, footer included${named}`, async ({
+        context,
+        page,
+      }) => {
+        await withoutHint(context);
+        await open(context, page, '/', { plate });
+        await fits(page, phone.height);
+      });
 
-    test('the «Домой» hint stands below the footer, not over it', async ({ context, page }) => {
-      await open(context, page);
-      const hint = page.locator('.install-hint');
-      await expect(hint).toBeVisible();
-      const about = await box(page, '.home-about');
-      expect(about.y + about.height, 'подвал — на первом экране').toBeLessThanOrEqual(phone.height);
-      expect((await hint.boundingBox())!.y, 'подсказка ниже подвала').toBeGreaterThanOrEqual(
-        about.y + about.height,
-      );
-      if (phone.roomy)
-        expect(await pageHeight(page), 'страница не выше экрана').toBeLessThanOrEqual(phone.height);
-      expect(await page.evaluate(() => scrollY), 'страница не уехала сама').toBe(0);
-    });
+      test(`the «Домой» hint stands below the footer, not over it${named}`, async ({ context, page }) => {
+        await open(context, page, '/', { plate });
+        const hint = page.locator('.install-hint');
+        await expect(hint).toBeVisible();
+        const about = await box(page, '.home-about');
+        expect(about.y + about.height, 'подвал — на первом экране').toBeLessThanOrEqual(phone.height);
+        expect((await hint.boundingBox())!.y, 'подсказка ниже подвала').toBeGreaterThanOrEqual(
+          about.y + about.height,
+        );
+        if (phone.roomy)
+          expect(await pageHeight(page), 'страница не выше экрана').toBeLessThanOrEqual(phone.height);
+        expect(await page.evaluate(() => scrollY), 'страница не уехала сама').toBe(0);
+      });
+    }
   });
 }
+
+/** По-французски и причина, и подвал занимают на строку больше, чем по-русски. */
+for (const locale of ['ru-RU', 'fr-FR'])
+  test.describe(`the longest reason on the plate, ${locale}`, () => {
+    test.use({ viewport: { width: PHONES[0]!.width, height: PHONES[0]!.height }, locale });
+
+    test('the home still fits the screen, and the plates still read as big and small', async ({
+      context,
+      page,
+    }) => {
+      await withoutHint(context);
+      await open(context, page, '/', { plate: 'reason' });
+      await fits(page, PHONES[0]!.height);
+      const [big, small] = [await box(page, '.home-entry__create'), await box(page, '.home-entry__sealed')];
+      expect(big.height / small.height).toBeGreaterThan(1.5);
+      expect(small.height, 'палец попадает').toBeGreaterThanOrEqual(44);
+      const baubles = await page
+        .locator('.winter-bauble__rim')
+        .evaluateAll((all) => all.map((rim) => rim.getBoundingClientRect().bottom).filter((y) => y > 0));
+      expect(Math.max(...baubles), 'шары — на синей плите').toBeLessThan(big.y + big.height);
+    });
+  });
 
 test.describe('fresh profile', () => {
   test.use({

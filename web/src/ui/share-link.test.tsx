@@ -120,7 +120,7 @@ const creation: Place = async (roomId, invite) => {
   const admission = { roomId, participantId: 'self', inviteUrl: invite, snapshot: { code: '449853989' } };
   vi.mocked(publicApi.create).mockResolvedValue(admission as never);
   const onJoin = vi.fn();
-  render(<Prejoin destination={null} onBack={vi.fn()} onJoin={onJoin} />);
+  render(<Prejoin destination={null} kind="open" onBack={vi.fn()} onJoin={onJoin} />);
   fireEvent.click(screen.getByRole('button', { name: 'Начать встречу' }));
   await act(async () => void (await vi.advanceTimersByTimeAsync(5000)));
   // Во встречу уходит адрес ядра: его пишут в хранилища и отдают дальше.

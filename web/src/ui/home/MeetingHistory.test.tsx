@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Admission } from '../../api/types';
 import { favoriteApi, type Favorite } from '../../core/favorites';
+import { rememberMode } from '../../core/meeting-mode';
 import { listRecent, readCreateTitle, recordVisit, type Presence } from '../../core/recent-meetings';
 import { ToastProvider } from '../kit';
 import { MeetingHistory, canReturn } from './MeetingHistory';
@@ -160,9 +161,19 @@ describe('«История» (Р-169)', () => {
     const { onCreate, onJoin } = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Действия: Встреча done' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Создать с тем же названием' }));
-    expect(onCreate).toHaveBeenCalled();
+    expect(onCreate.mock.calls).toEqual([['open']]);
     expect(onJoin).not.toHaveBeenCalled();
     expect(readCreateTitle()).toBe('Встреча done');
+  });
+
+  it('прошлая была шифрованной — и новая с тем же названием шифрованная (Р-210)', async () => {
+    recordVisit(admission('sealed', 1000));
+    rememberMode('sealed', 1);
+    const { onCreate } = show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Действия: Встреча sealed' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Создать с тем же названием' }));
+    expect(onCreate.mock.calls).toEqual([['sealed']]);
+    expect(readCreateTitle()).toBe('Встреча sealed');
   });
 
   it('вернуться можно только туда, где встреча есть: ответ ядра главнее записи', () => {

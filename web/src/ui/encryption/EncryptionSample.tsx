@@ -8,11 +8,11 @@ import { ChatOff } from './ChatOff';
 import type { Moments } from './desk';
 import { Mark } from './EncryptionMark';
 import { EncryptionPanel } from './EncryptionPanel';
-import { EncryptionSwitch } from './EncryptionSwitch';
 import { EntryLabel } from './EntryLabel';
 import { KeysOutage, Notices } from './KeyNotices';
 import { LinkQuestion } from './LinkQuestion';
 import { CardName, PeerName, type Named } from './names';
+import { SealedNote } from './SealedNote';
 import { ServerSound } from './ServerSound';
 import { encryptionState, quietMoments, tilesOf } from './testing';
 import { KeyNote, UnverifiedSign } from './TileNote';
@@ -159,14 +159,8 @@ export function EncryptionSample() {
     <div className="kit-encryption">
       <Group title="Новая встреча" shot="create">
         <div className="kit-encryption__row">
-          <Frame title="Выключено">
-            <EncryptionSwitch on={false} cannot={false} onChange={nothing} />
-          </Frame>
-          <Frame title="Включено">
-            <EncryptionSwitch on cannot={false} onChange={nothing} />
-          </Frame>
-          <Frame title="Браузер не умеет">
-            <EncryptionSwitch on={false} cannot onChange={nothing} />
+          <Frame title="Создаётся шифрованная">
+            <SealedNote />
           </Frame>
           <Frame title="Ссылка с секретом">
             <div className="prejoin-form">

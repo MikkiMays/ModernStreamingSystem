@@ -335,7 +335,7 @@ export async function fake(page, scene, missed = []) {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api\/v1\//, '');
     const method = request.method();
-    if (path === 'capabilities') return json(route, CAPABILITIES);
+    if (path === 'capabilities') return json(route, { ...CAPABILITIES, ...scene.capabilities });
     if (path === 't' || path.startsWith('t/') || path === 'client-errors')
       return route.fulfill({ status: 204, body: '' });
     if (path === 'favorites' && method === 'GET') return json(route, scene.favorites ?? []);

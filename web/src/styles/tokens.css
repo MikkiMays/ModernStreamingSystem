@@ -414,6 +414,12 @@
   --accent-fill-active: var(--palette-blue-700);
   --accent-soft: var(--palette-blue-50);
   --on-accent: var(--palette-white);
+  /* Плита «Шифрованная встреча» (Р-210): глубокий тон акцента самой темы — тёмный и в светлой. */
+  --sealed-fill: var(--palette-blue-900);
+  --sealed-fill-hover: color-mix(in srgb, var(--palette-white) 8%, var(--sealed-fill));
+  --on-sealed: var(--palette-white);
+  --sealed-quiet: rgb(255 255 255 / 0.76);
+  --sealed-badge: rgb(255 255 255 / 0.12);
   --danger: var(--palette-red-700);
   --danger-fill: var(--palette-red-500);
   --danger-fill-hover: var(--palette-red-600);
@@ -489,6 +495,11 @@
   --accent-fill-active: var(--palette-blue-700);
   --accent-soft: var(--palette-blue-900);
   --on-accent: var(--palette-white);
+  --sealed-fill: var(--palette-blue-900);
+  --sealed-fill-hover: color-mix(in srgb, var(--palette-white) 8%, var(--sealed-fill));
+  --on-sealed: var(--palette-white);
+  --sealed-quiet: rgb(255 255 255 / 0.76);
+  --sealed-badge: rgb(255 255 255 / 0.12);
   --danger: var(--palette-red-300);
   --danger-fill: var(--palette-red-500);
   --danger-fill-hover: var(--palette-red-600);
@@ -558,6 +569,11 @@
     --accent-fill-active: var(--palette-blue-700);
     --accent-soft: var(--palette-blue-900);
     --on-accent: var(--palette-white);
+    --sealed-fill: var(--palette-blue-900);
+    --sealed-fill-hover: color-mix(in srgb, var(--palette-white) 8%, var(--sealed-fill));
+    --on-sealed: var(--palette-white);
+    --sealed-quiet: rgb(255 255 255 / 0.76);
+    --sealed-badge: rgb(255 255 255 / 0.12);
     --danger: var(--palette-red-300);
     --danger-fill: var(--palette-red-500);
     --danger-fill-hover: var(--palette-red-600);
@@ -655,6 +671,8 @@
   --palette-blue-650: #2b55d9;
   --palette-blue-700: #2347b8;
   --palette-blue-900: #3b3322;
+  /* Смысловое имя среди сырых: глубокая ступень акцента здесь — тёмное золото, а плита — кнопка и остаётся синей. */
+  --sealed-fill: var(--palette-blue-800);
   --stage-tile: #141a2c;
   --stage-tile-2: #1c2439;
 }

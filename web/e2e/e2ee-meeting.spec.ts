@@ -7,9 +7,10 @@ import { chromiumArgs } from './browsers';
  * строкой, уход — и отказ идти в открытую встречу по ссылке шифрованной.
  *
  * Идёт там, где сервер такие встречи предлагает (`capabilities.e2ee`), то есть на стенде; иначе сценарий себя
- * пропускает. Встречу создаёт переключатель на экране входа. Что происходит, сценарий читает со знака, экрана ожидания и
- * вопроса у двери, а чего на экране нет — через `window.__cordE2ee`, его открывает флаг разработчика: там номера строк и
- * числа, ни имён, ни ключей. Кто кого видит и слышит, решают `getStats()` соединений: картинка на плитке бывает и прежней.
+ * пропускает. Встречу создаёт плита «Шифрованная встреча» на главной. Что происходит, сценарий читает со знака, экрана
+ * ожидания и вопроса у двери, а чего на экране нет — через `window.__cordE2ee`, его открывает флаг разработчика: там
+ * номера строк и числа, ни имён, ни ключей. Кто кого видит и слышит, решают `getStats()` соединений: картинка на плитке
+ * бывает и прежней.
  */
 
 interface Kept {
@@ -165,11 +166,9 @@ async function turnOn(page: Page) {
 
 async function create({ page, name }: Person, encrypted: boolean) {
   await page.goto('/');
-  await page.getByRole('button', { name: /Новая встреча/ }).click();
+  const plate = encrypted ? 'Шифрованная встреча' : 'Новая встреча';
+  await page.getByRole('button', { name: plate, exact: true }).click();
   await page.getByLabel('Ваше имя').fill(name);
-  const encryption = page.getByRole('switch', { name: 'Сквозное шифрование' });
-  await expect(encryption).toBeVisible();
-  if ((await encryption.isChecked()) !== encrypted) await encryption.click();
   await page.getByRole('button', { name: 'Начать встречу' }).click();
   await connected(page);
 }

@@ -262,6 +262,102 @@ describe('умение — хранилищем, на которое подпи�
   });
 });
 
+describe('последний ответ сервера — на устройстве: главной, чтобы решить до нового', () => {
+  const KEY = 'cord:e2ee:offer';
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it.each([
+    ['off', 'off'],
+    ['optin', 'optin'],
+    ['default', 'default'],
+    [undefined, 'off'],
+    ['whatever', 'off'],
+  ])('сервер сказал %s — запомнено «%s»', async (mode, kept) => {
+    const one = await page();
+    expect(one.rememberedOffer()).toBeNull();
+    one.serverEncryption(mode);
+    expect([localStorage.getItem(KEY), one.rememberedOffer()]).toEqual([kept, kept]);
+  });
+
+  it('помнится самый новый ответ', async () => {
+    const one = await page();
+    one.serverEncryption('optin');
+    one.serverEncryption('off');
+    expect(one.rememberedOffer()).toBe('off');
+  });
+
+  it('запомненное живым ответом не становится: ни предложения, ни проверки умения из него нет', async () => {
+    localStorage.setItem(KEY, 'optin');
+    const one = await page();
+    one.allowEncryption();
+    await settle();
+    expect(one.rememberedOffer()).toBe('optin');
+    expect([one.encryptionOffered.get(), one.capability(), loads]).toEqual(['off', 'off', 0]);
+  });
+
+  it.each(['', 'yes', 'toString', '{"mode":"optin"}'])(
+    'чужая запись «%s» — как будто не отвечал',
+    async (kept) => {
+      localStorage.setItem(KEY, kept);
+      expect((await page()).rememberedOffer()).toBeNull();
+    },
+  );
+
+  it('хранилище закрыто — ответ не запомнен, и без ошибки', async () => {
+    const one = await page();
+    const closed = () => {
+      throw new DOMException('denied', 'SecurityError');
+    };
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(closed);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(closed);
+    expect(() => one.serverEncryption('optin')).not.toThrow();
+    expect([one.encryptionOffered.get(), one.rememberedOffer()]).toEqual(['optin', null]);
+  });
+});
+
+describe('чего странице не хватает наверняка — видно сразу, без запроса и запуска', () => {
+  const CHROME =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36';
+  const FIREFOX = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
+  const SAFARI =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15';
+  const ANDROID =
+    'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36';
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
+  const lacking = async (userAgent: string) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    return (await page()).surelyLacking();
+  };
+
+  it.each([
+    ['Chrome на компьютере', CHROME, null],
+    ['Firefox на компьютере', FIREFOX, null],
+    ['Safari', SAFARI, 'class'],
+    ['телефон', ANDROID, 'class'],
+    ['приложение на телефоне', `${ANDROID} CordApp/1`, 'kind'],
+  ])('%s', async (_, userAgent, why) => {
+    expect(await lacking(userAgent)).toBe(why);
+    expect([loads, probes]).toEqual([0, 0]);
+  });
+
+  it('флаг разработчика не спрашивает только о классе', async () => {
+    localStorage.setItem('cord:dev:e2ee', '1');
+    expect([await lacking(ANDROID), await lacking(`${ANDROID} CordApp/1`)]).toEqual([null, 'kind']);
+  });
+
+  it('хранилище закрыто — флага нет, и без ошибки', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+    expect([await lacking(CHROME), await lacking(SAFARI)]).toEqual([null, 'class']);
+  });
+});
+
 describe('вход обогнал проверку — настоящим запросом', () => {
   const sent: (string | undefined)[] = [];
   beforeEach(() => {

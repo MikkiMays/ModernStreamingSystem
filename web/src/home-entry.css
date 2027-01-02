@@ -1,7 +1,8 @@
 /*
   Вход во встречу — общий для главной в браузере и в клиенте Windows (E02, R65). Только токены
   `styles/tokens.css`. Две карточки рядом (DESIGN.md → Главная): синяя плита «Новая встреча» на
-  1.25 доли ширины и карточка «Войти по коду» — поверхность с тенью вместо рамки. Раскладку решает
+  1.25 доли ширины и карточка «Войти по коду» — поверхность с тенью вместо рамки. Под синей — плита
+  поменьше, «Шифрованная встреча» (Р-210): это пара, и зазор в ней теснее, чем до карточки. Раскладку решает
   ширина самого входа (`@container`), а не окна: в браузере рядом с ним боковая панель, в клиенте
   Windows — нет. Узко — столбиком, плита сверху; низкое окно — плита ниже.
 */
@@ -18,7 +19,18 @@
   gap: var(--space-6);
   align-items: stretch;
 }
-/* Плита и карточка появляются вместе — одно событие загрузки, больше ничего само не движется. */
+/* Второй ряд — только там, где плите «Шифрованная встреча» есть место; карточка стоит рядом с обеими. */
+.home-entry__hero[data-sealed] {
+  grid-template-rows: minmax(0, 1fr) auto;
+  row-gap: var(--space-3);
+}
+.home-entry__hero[data-sealed] > .home-entry__sealed {
+  grid-area: 2 / 1;
+}
+.home-entry__hero[data-sealed] > .home-entry__join {
+  grid-area: 1 / 2 / span 2;
+}
+/* Плиты и карточка появляются вместе — одно событие загрузки, больше ничего само не движется. */
 .home-entry__hero > :not(.winter-baubles) {
   animation: home-entry-in var(--motion-slow) var(--ease-emphasized) both;
 }
@@ -128,6 +140,118 @@
   transform: translate(-6px, -6px);
 }
 
+/* ---------- плита «Шифрованная встреча» (Р-210) ---------- */
+.home-entry__sealed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 72px;
+  padding: var(--space-2) var(--space-5);
+  border: 0;
+  border-radius: var(--radius-4);
+  background: var(--sealed-fill);
+  /* Черта по краю — в тёмных темах плита близка тоном к соседней карточке. */
+  box-shadow:
+    var(--shadow-2),
+    inset 0 0 0 var(--hairline) var(--sealed-badge);
+  color: var(--on-sealed);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform var(--motion-base) var(--ease-standard),
+    box-shadow var(--motion-base) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard);
+}
+.home-entry__sealed:hover:not(:disabled) {
+  transform: translateY(-2px);
+  background: var(--sealed-fill-hover);
+  box-shadow:
+    var(--shadow-3),
+    inset 0 0 0 var(--hairline) var(--sealed-badge);
+}
+.home-entry__sealed:active:not(:disabled) {
+  transform: scale(0.995);
+}
+.home-entry__sealed:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+.home-entry__sealed:disabled {
+  background: var(--surface-2);
+  box-shadow: var(--shadow-1);
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
+/* Закрыта она одна — строка под названием говорит почему, и её надо прочесть; обе сразу — гаснут одинаково. */
+.home-entry__create:enabled + .home-entry__sealed:disabled {
+  opacity: 1;
+}
+/* Сервер здесь ещё не отвечал: место занято, плиты не видно. Ответит — она проступит, никуда не двигаясь. */
+.home-entry__hero > .home-entry__sealed[data-place='held'] {
+  visibility: hidden;
+  animation: none;
+}
+.home-entry__hero > .home-entry__sealed[data-place='arrived'] {
+  animation-name: home-entry-fade;
+}
+@keyframes home-entry-fade {
+  from {
+    opacity: 0;
+  }
+}
+.home-entry__lock {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--sealed-badge);
+}
+.home-entry__lock > svg {
+  stroke-width: var(--icon-stroke);
+}
+.home-entry__sealed:disabled > .home-entry__lock {
+  background: var(--surface-3);
+}
+.home-entry__sealed-text {
+  flex: 1;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  line-height: var(--leading-tight);
+}
+.home-entry__sealed-text > *,
+.home-entry__sealed-text::after {
+  grid-area: 1 / 1;
+}
+.home-entry__sealed-title,
+.home-entry__sealed-line {
+  display: block;
+}
+.home-entry__sealed-title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.home-entry__sealed-line,
+.home-entry__sealed-text::after {
+  font-size: var(--text-sm);
+}
+.home-entry__sealed-line {
+  margin-top: var(--space-0-5);
+  color: var(--sealed-quiet);
+}
+.home-entry__sealed:disabled .home-entry__sealed-line {
+  color: inherit;
+}
+/* За видимым текстом — невидимый, с самой длинной строкой: слова сменятся, а плита и соседи останутся на месте. */
+.home-entry__sealed-text::after {
+  content: attr(data-longest);
+  visibility: hidden;
+  padding-top: calc(var(--text-md) * var(--leading-tight) + var(--space-0-5));
+}
+
 /* ---------- карточка «Войти по коду» ---------- */
 .home-entry__join {
   display: flex;
@@ -230,6 +354,15 @@ input.home-entry__input[aria-invalid='true'] {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-3);
   }
+  .home-entry__hero[data-sealed] {
+    grid-template-rows: none;
+  }
+  .home-entry__hero[data-sealed] > :is(.home-entry__sealed, .home-entry__join) {
+    grid-area: auto;
+  }
+  .home-entry__sealed {
+    padding-inline: var(--space-4);
+  }
   .home-entry__create {
     min-height: 200px;
     padding: var(--space-5);
@@ -245,5 +378,20 @@ input.home-entry__input[aria-invalid='true'] {
 @media (max-height: 720px) {
   .home-entry__create {
     min-height: 180px;
+  }
+}
+/*
+  Столбиком и с «Шифрованной» главная по-прежнему целиком на экране телефона (владелец, 19.12): синяя плита берёт рост,
+  который остался от экрана, — до своих 200px. `--home-rest` — всё остальное по высоте, в худшем случае: шапка, обе
+  плиты с зазорами без синей, карточка, подвал в две строки (`e2e/home-phone.spec.ts`).
+*/
+@container home-entry (max-width: 640px) {
+  .home-entry__hero[data-sealed] > .home-entry__create {
+    min-height: clamp(
+      120px,
+      100dvh - var(--home-rest, 506px) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px),
+      200px
+    );
+    row-gap: var(--space-1);
   }
 }

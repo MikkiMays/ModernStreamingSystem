@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Admission } from '../../api/types';
 import type { Destination } from '../../core/invitation';
+import type { MeetingKind } from '../../core/meeting-mode';
 import type { AccountPlace } from '../../core/telegram-account';
 import { placeTitle } from '../../telegram/Place';
 import { HOME_NAV_DOCKED } from '../breakpoints';
@@ -74,7 +75,7 @@ export function HomeShell({
   onResume,
   hintLater,
 }: {
-  onCreate: () => void;
+  onCreate: (kind: MeetingKind) => void;
   onJoin: (destination: Destination) => void;
   onSettings: (section?: string) => void;
   /** Вернуться во встречу из соседней вкладки (T52). */

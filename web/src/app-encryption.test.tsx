@@ -53,11 +53,15 @@ const stubs = vi.hoisted(() => ({
   meetings: [] as unknown[],
   prejoin: null as null | {
     destination: unknown;
+    kind?: unknown;
     onJoin: (admission: unknown, choices: unknown) => unknown;
     onBack: () => void;
   },
   view: null as null | { onReturn?: () => void; onAgain?: () => void; onHome: () => void },
-  home: null as null | { onJoin: (destination: unknown) => void; onCreate: () => void },
+  home: null as null | {
+    onJoin: (destination: unknown) => void;
+    onCreate: (kind: 'open' | 'sealed') => void;
+  },
 }));
 vi.mock('./api/client', async (original) => ({
   ...(await original<typeof import('./api/client')>()),
@@ -231,6 +235,30 @@ describe('умение страницы', () => {
     render(<App />);
     await screen.findByText(text);
     expect(stubs.allowEncryption).not.toHaveBeenCalled();
+  });
+});
+
+describe('вид новой встречи выбирает плита главной, а экран создания его получает (Р-210)', () => {
+  it('какую плиту нажали, такую встречу и создают — и после другой тоже', async () => {
+    render(<App />);
+    await screen.findByText('главная');
+    for (const kind of ['sealed', 'open', 'sealed'] as const) {
+      act(() => stubs.home!.onCreate(kind));
+      expect(stubs.prejoin).toMatchObject({ destination: null, kind });
+      act(() => stubs.prejoin!.onBack());
+      await screen.findByText('главная');
+    }
+  });
+
+  it('вход в чужую встречу вида не называет, даже если до него создавали шифрованную', async () => {
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onCreate('sealed'));
+    act(() => stubs.prejoin!.onBack());
+    act(() => stubs.home!.onJoin(CODE()));
+    await screen.findByText('экран входа');
+    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'code' });
+    expect(stubs.prejoin!.kind).toBeUndefined();
   });
 });
 
@@ -675,7 +703,7 @@ describe('чужая ссылка в известную встречу её се
   it('создавали новую, а сервер назвал знакомую — внутрь не идём, секрет прежний', async () => {
     await been();
     stubs.log.length = 0;
-    act(() => stubs.home!.onCreate());
+    act(() => stubs.home!.onCreate('sealed'));
     await act(async () => void (await stubs.prejoin!.onJoin(pass('again', { e2ee: 1 }), choices)));
     await turnedAway();
   });

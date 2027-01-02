@@ -670,7 +670,7 @@
       "failedAgain": "Não foi possível iniciar a criptografia: ela não ficou pronta a tempo. Tente de novo",
       "unsupported": "Esta reunião é criptografada. Por enquanto, só é possível entrar em reuniões assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",
       "notCreated": "O servidor não criou uma reunião criptografada. A reunião não foi iniciada",
-      "withdrawn": "O servidor não oferece mais reuniões criptografadas. A nova reunião não será criptografada",
+      "notOffered": "No momento, o servidor não cria reuniões criptografadas. A reunião não foi iniciada",
       "downgrade": {
         "title": "Não entre nesta reunião",
         "link": "O link leva a uma reunião criptografada, mas o servidor informou que ela não é criptografada. Isso não deveria acontecer. Avise quem convidou você e peça um novo link",
@@ -2914,6 +2914,11 @@
       "join": "Entrar",
       "create": "Nova reunião",
       "creationClosed": "A criação de reuniões está temporariamente indisponível neste servidor.",
+      "sealed": {
+        "title": "Reunião criptografada",
+        "line": "Só os participantes veem e ouvem",
+        "closed": "Indisponível no momento"
+      },
       "unavailable": "O servidor está indisponível. Verifique a conexão.",
       "retry": "Tentar de novo"
     },
@@ -2999,7 +3004,6 @@
     "approval": "Com aprovação",
     "integrations": "Permitir integrações a todos os participantes",
     "encryption": {
-      "label": "Criptografia de ponta a ponta",
       "on": "Por enquanto, só é possível entrar em uma reunião assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox. Nela, chat, arquivos e quadro ficam desativados",
       "onWithChat": "Por enquanto, só é possível entrar em uma reunião assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox. Nela, arquivos e quadro ficam desativados",
       "unavailable": "Por enquanto, só no computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",

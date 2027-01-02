@@ -669,7 +669,7 @@
       "failedAgain": "Die Verschlüsselung konnte nicht gestartet werden: Sie war nicht rechtzeitig bereit. Versuch es noch einmal",
       "unsupported": "Dieses Meeting ist verschlüsselt. Solchen Meetings kannst du vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "notCreated": "Der Server hat kein verschlüsseltes Meeting erstellt. Das Meeting wurde nicht gestartet",
-      "withdrawn": "Der Server bietet keine verschlüsselten Meetings mehr an. Ein neues Meeting wird nicht verschlüsselt",
+      "notOffered": "Der Server erstellt zurzeit keine verschlüsselten Meetings. Das Meeting wurde nicht gestartet",
       "downgrade": {
         "title": "Tritt diesem Meeting nicht bei",
         "link": "Der Link führt zu einem verschlüsselten Meeting, aber laut Server ist es nicht verschlüsselt. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat, und bitte um einen neuen Link",
@@ -2883,6 +2883,11 @@
       "join": "Beitreten",
       "create": "Neues Meeting",
       "creationClosed": "Auf diesem Server können vorübergehend keine Meetings erstellt werden.",
+      "sealed": {
+        "title": "Verschlüsseltes Meeting",
+        "line": "Sehen und hören können nur die Teilnehmer",
+        "closed": "Zurzeit nicht verfügbar"
+      },
       "unavailable": "Der Server ist nicht erreichbar. Prüfe deine Verbindung.",
       "retry": "Erneut versuchen"
     },
@@ -2967,7 +2972,6 @@
     "approval": "Mit Zustimmung",
     "integrations": "Integrationen für alle Teilnehmer erlauben",
     "encryption": {
-      "label": "Ende-zu-Ende-Verschlüsselung",
       "on": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Chat, Dateien und Whiteboard sind darin ausgeschaltet",
       "onWithChat": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Dateien und Whiteboard sind darin ausgeschaltet",
       "unavailable": "Vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",

@@ -1,30 +1,50 @@
 import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ArrowRight, Link2 } from 'lucide-react';
+import { ArrowRight, Link2, Lock } from 'lucide-react';
 import { serverInfo } from '../core/session';
 import { formatCode, openInvite, type Destination } from '../core/invitation';
+import {
+  encryptionAbility,
+  encryptionOffered,
+  rememberedOffer,
+  surelyLacking,
+} from '../core/meeting-encryption';
+import type { MeetingKind } from '../core/meeting-mode';
 import { CordMark } from './brand/Logo';
 import { Button } from './kit';
+import { useStore } from './primitives';
 import { Baubles } from './home/WinterDecor';
 import '../home-entry.css';
 import { failureText } from '../core/failure';
+
+/**
+ * Место плиты «Шифрованная встреча» — до первого кадра и до ухода с главной (Р-210): появись она позже, карточки сдвинулись
+ * бы под пальцем. `held` — сервер здесь ещё не отвечал: место занято, плиты не видно.
+ */
+function placeAtFirst(): 'none' | 'held' | 'shown' {
+  if (surelyLacking()) return 'none';
+  const last = rememberedOffer();
+  if (last === null) return 'held';
+  return last === 'off' ? 'none' : 'shown';
+}
 
 /**
  * Вход во встречу — общий для главной в браузере и в клиенте Windows (E02, R65).
  *
  * Две карточки рядом (DESIGN.md → Главная): слева большая синяя плита «Новая встреча» — одно
  * нажатие, и это главное, что здесь делают; справа — «Войти по коду» с полем и «Присоединиться».
- * Узко (телефон, маленькое окно клиента) — столбиком, плита сверху. Подзаголовков-наполнителей нет:
- * имя плиты для диктора — ровно «Новая встреча» (`aria-labelledby`), причина, почему она выключена,
- * — описанием (`aria-describedby`).
+ * Под синей — плита поменьше, «Шифрованная встреча»: вид встречи выбирают здесь, и нигде больше (Р-210).
+ * Узко (телефон, маленькое окно клиента) — столбиком, плиты сверху. Подзаголовков-наполнителей нет:
+ * имя плиты для диктора — ровно её название (`aria-labelledby`), а что ещё о ней надо знать — описанием
+ * (`aria-describedby`).
  */
 export function HomeEntry({
   onCreate,
   onJoin,
   className = '',
 }: {
-  onCreate: () => void;
+  onCreate: (kind: MeetingKind) => void;
   onJoin: (destination: Destination) => void;
   className?: string;
 }) {
@@ -37,9 +57,19 @@ export function HomeEntry({
   const creationClosed = capabilities.data?.admissionOpen === false;
   // Дренаж перед выкаткой (W1b): причина — обновление, и через две минуты можно будет снова.
   const maintenance = creationClosed && capabilities.data?.maintenance === true;
+
+  const offer = useStore(encryptionOffered);
+  const ability = useStore(encryptionAbility);
+  const [place, setPlace] = useState<'none' | 'held' | 'shown' | 'arrived'>(placeAtFirst);
+  if (place === 'held' && offer !== 'off') setPlace('arrived');
+  const held = place === 'held';
+  const cannot = ability === 'cannot';
+  // Пока сервер не ответил, `off` значит «ещё не знаем».
+  const sealedClosed = creationClosed || (!!capabilities.data && offer === 'off');
+  const unavailable = t(($) => $.prejoin.encryption.unavailable);
   return (
     <div className={`home-entry ${className}`}>
-      <div className="home-entry__hero">
+      <div className="home-entry__hero" data-sealed={place === 'none' ? undefined : ''}>
         <button
           type="button"
           className="home-entry__create"
@@ -47,7 +77,7 @@ export function HomeEntry({
           aria-labelledby={`${id}-create`}
           aria-describedby={creationClosed ? `${id}-unavailable` : undefined}
           disabled={creationClosed}
-          onClick={onCreate}
+          onClick={() => onCreate('open')}
         >
           <CordMark size={22} className="home-entry__mark" />
           <span id={`${id}-create`} className="home-entry__title">
@@ -70,6 +100,37 @@ export function HomeEntry({
             <circle cx="320" cy="320" r="270" strokeOpacity="0.03" />
           </svg>
         </button>
+        {place !== 'none' && (
+          <button
+            type="button"
+            className="home-entry__sealed"
+            data-place={place}
+            aria-hidden={held || undefined}
+            aria-labelledby={`${id}-sealed`}
+            aria-describedby={`${id}-sealed-line`}
+            disabled={held || cannot || sealedClosed}
+            onClick={() => onCreate('sealed')}
+          >
+            <span className="home-entry__lock" aria-hidden="true">
+              <Lock size={20} />
+            </span>
+            {/* `data-longest` держит рост плиты: самая длинная строка придёт на занятое место. */}
+            <span className="home-entry__sealed-text" data-longest={unavailable}>
+              <span>
+                <span id={`${id}-sealed`} className="home-entry__sealed-title">
+                  {t(($) => $.home.entry.sealed.title)}
+                </span>
+                <span id={`${id}-sealed-line`} className="home-entry__sealed-line">
+                  {cannot
+                    ? unavailable
+                    : sealedClosed
+                      ? t(($) => $.home.entry.sealed.closed)
+                      : t(($) => $.home.entry.sealed.line)}
+                </span>
+              </span>
+            </span>
+          </button>
+        )}
         <Baubles />
         <form
           className="home-entry__join"

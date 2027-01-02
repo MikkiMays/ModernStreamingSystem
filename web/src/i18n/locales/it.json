@@ -670,7 +670,7 @@
       "failedAgain": "Impossibile avviare la crittografia: non era pronta in tempo. Riprova",
       "unsupported": "Questa riunione è crittografata. Per ora puoi partecipare a riunioni così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "notCreated": "Il server non ha creato una riunione crittografata. La riunione non è iniziata",
-      "withdrawn": "Il server non offre più riunioni crittografate. La nuova riunione non sarà crittografata",
+      "notOffered": "Al momento il server non crea riunioni crittografate. La riunione non è iniziata",
       "downgrade": {
         "title": "Non partecipare a questa riunione",
         "link": "Il link porta a una riunione crittografata, ma il server indica che non lo è. Non dovrebbe succedere. Avvisa chi ti ha invitato e chiedi un nuovo link",
@@ -2914,6 +2914,11 @@
       "join": "Partecipa",
       "create": "Nuova riunione",
       "creationClosed": "La creazione di riunioni è temporaneamente non disponibile su questo server.",
+      "sealed": {
+        "title": "Riunione crittografata",
+        "line": "La vedono e la sentono solo i partecipanti",
+        "closed": "Non disponibile al momento"
+      },
       "unavailable": "Il server non è disponibile. Controlla la connessione.",
       "retry": "Riprova"
     },
@@ -2999,7 +3004,6 @@
     "approval": "Con approvazione",
     "integrations": "Consenti le integrazioni a tutti i partecipanti",
     "encryption": {
-      "label": "Crittografia end-to-end",
       "on": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. Chat, file e lavagna sono disattivati",
       "onWithChat": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. File e lavagna sono disattivati",
       "unavailable": "Per ora solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",

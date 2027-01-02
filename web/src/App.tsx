@@ -21,6 +21,7 @@ import {
   towards,
   UNKNOWN,
   type Expectation,
+  type MeetingKind,
   type ModeRefusal,
 } from './core/meeting-mode';
 import { nameFor } from './core/participant-name';
@@ -135,6 +136,8 @@ const newRow = async (admission: Admission): Promise<Admission> => {
 function Workspace() {
   const { t, i18n } = useTranslation();
   const [destination, setDestination] = useState<Destination | null>(initialDestination);
+  /** Какую встречу начинают, когда идти некуда (`destination` пуст): выбрано на главной (Р-210). */
+  const [creating, setCreating] = useState<MeetingKind>('open');
   const [page, setPage] = useState<'home' | 'prejoin' | 'room'>(() =>
     initialDestination() ? 'prejoin' : 'home',
   );
@@ -344,6 +347,12 @@ function Workspace() {
     home();
     setError(t(($) => $.app.elsewhere));
   });
+  /** Новая встреча. Вид называет тот, кто зовёт: плита главной — свой, «Создать» из оболочки Windows — обычную. */
+  const create = (kind: MeetingKind) => {
+    setDestination(null);
+    setCreating(kind);
+    setPage('prejoin');
+  };
   const openDestination = (next: Destination) => {
     // Код в записи вкладки назвал сервер. Устройство само знает, куда он ведёт, — годится запись только той встречи; не
     // знает, а встречу записи помнит под другим кодом, — не годится и она.
@@ -464,8 +473,7 @@ function Workspace() {
         if (meeting) void meeting.leave();
         home();
         if (command.page === 'create') {
-          setDestination(null);
-          setPage('prejoin');
+          create('open');
         }
         if (command.page === 'favorite') {
           const favorite = (await favoriteApi.list()).find((f) => f.roomId === command.roomId);
@@ -616,10 +624,7 @@ function Workspace() {
           setTheme={chooseTheme}
           section={section}
           onSectionClosed={() => setSection(undefined)}
-          onCreate={() => {
-            setDestination(null);
-            setPage('prejoin');
-          }}
+          onCreate={create}
           onJoin={openDestination}
           onResume={(admission) => {
             // Встреча из соседней вкладки (T52): та вкладка её отпустила, этот же участник
@@ -634,8 +639,9 @@ function Workspace() {
       )}
       {page === 'prejoin' && (
         <Prejoin
-          key={visit}
-          destination={destination}
+          // Новый вид — новый экран: под тем, что уже открыт, он не меняется (Р-210).
+          key={`${visit} ${creating}`}
+          {...(destination ? { destination } : { destination, kind: creating })}
           onBack={home}
           onJoin={(admission, { withLink, ...choices }) =>
             enter(admission, choices, { expect: expectationOf(destination), from: destination, withLink })

@@ -173,6 +173,13 @@
     padding-top: 52px;
   }
 }
+/* Вход столбиком и с двумя плитами (Р-210): гирлянда отдаёт им немного места. */
+@media (max-width: 695px) {
+  [data-palette='newyear'] .home-stage__main:has([data-sealed]) {
+    --home-rest: 530px;
+    padding-top: 40px;
+  }
+}
 
 /* ---------- шары ---------- */
 [data-palette='newyear'] .winter-baubles {
@@ -264,6 +271,25 @@
   }
   .winter-bauble:nth-child(n + 3) {
     display: none;
+  }
+}
+
+/* Она же в низком окне: над стрелкой шару уже не поместиться — оба левее неё, выше названия. */
+@media (max-height: 720px) {
+  @container home-entry (max-width: 640px) {
+    [data-palette='newyear'] [data-sealed] > .winter-baubles {
+      top: -108px;
+      right: 64px;
+    }
+  }
+}
+
+/* Низкое окно: «Новая встреча» делит рост с «Шифрованной» (Р-210) — нитки короче, и шары не свисают с синей плиты. */
+@media (max-height: 720px) {
+  @container home-entry (min-width: 700px) {
+    [data-palette='newyear'] [data-sealed] > .winter-baubles {
+      top: -56px;
+    }
   }
 }
 

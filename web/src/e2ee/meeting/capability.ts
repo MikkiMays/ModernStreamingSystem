@@ -1,6 +1,4 @@
-import { clientKind } from '../../core/client-kind';
-import { classChecked, devEncryption } from '../../core/meeting-encryption';
-import { layerClassOf } from '../../media/layer-class';
+import { surelyLacking } from '../../core/meeting-encryption';
 import { CODEC, deriveFrameKeys, KIND, seal, unseal } from '../cfe1/core';
 import { pairKey } from '../csk1/derive';
 import * as prim from '../csk1/prim';
@@ -9,7 +7,7 @@ import { cipherSupport } from '../media/support';
 export type Incapable =
   /** Не страница в браузере: приложения и Telegram получают умение своими шагами. */
   | 'kind'
-  /** Класс браузера, на котором шифрованных встреч вживую ещё не проверяли ({@link classChecked}). */
+  /** Класс браузера, на котором шифрованных встреч вживую ещё не проверяли (`classChecked`). */
   | 'class'
   /** Незащищённый адрес, нет WebCrypto или в нём не хватает операции. */
   | 'crypto'
@@ -37,7 +35,7 @@ let answer: Promise<Verdict> | null = null;
 /**
  * Может ли эта страница вести шифрованную встречу (Р-192). Судит запуск, а не имя браузера: каждая часть делается
  * по-настоящему, теми же функциями, что и во встрече; имя говорит только, проверяли ли здесь вживую
- * ({@link classChecked}). Не бросает; дольше {@link LIMIT_MS} не идёт. Любая неясность — «не может»: впустить клиента,
+ * (`classChecked`). Не бросает; дольше {@link LIMIT_MS} не идёт. Любая неясность — «не может»: впустить клиента,
  * который откажет на первом ключе, хуже, чем не впустить.
  *
  * Ответ — один на жизнь страницы, кроме {@link PASSING}: после них следующий вызов проверяет заново.
@@ -65,10 +63,9 @@ async function run(): Promise<Verdict> {
 
 /** Чего не хватает первым; после срока следующая часть уже не начинается. */
 async function lacking(stop: AbortSignal): Promise<Incapable | null> {
+  const known = surelyLacking();
+  if (known) return known;
   const parts: [Incapable, () => boolean | Promise<boolean>][] = [
-    ['kind', () => clientKind() === 'web'],
-    // Флаг разработчика не спрашивает только о классе: им и проверяют вживую следующие.
-    ['class', () => classChecked(layerClassOf()) || devEncryption()],
     ['crypto', () => isSecureContext && cryptoWorks()],
     ['frames', () => cipherSupport().api !== null],
     ['locks', locksWork],

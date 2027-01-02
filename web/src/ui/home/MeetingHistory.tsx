@@ -17,7 +17,7 @@ import type { Admission } from '../../api/types';
 import type { Translate } from '../../i18n';
 import { RoomApi } from '../../api/client';
 import { formatCode, type Destination } from '../../core/invitation';
-import { towards } from '../../core/meeting-mode';
+import { towards, type MeetingKind } from '../../core/meeting-mode';
 import {
   askable,
   clearRecent,
@@ -109,7 +109,7 @@ export function MeetingHistory({
   onBack,
 }: {
   onJoin: (destination: Destination) => void;
-  onCreate: () => void;
+  onCreate: (kind: MeetingKind) => void;
   /** Узкий экран: панель под бургером — назад на главную стрелкой. */
   onBack?: () => void;
 }) {
@@ -177,7 +177,8 @@ export function MeetingHistory({
   };
   const again = (entry: RecentEntry) => {
     offerCreateTitle(entry.title);
-    onCreate();
+    // Вид — прежний: вместо шифрованной встречи обычная сама не появляется (Р-210).
+    onCreate(sealed.has(entry.roomId) ? 'sealed' : 'open');
   };
   const copyCode = (entry: RecentEntry) =>
     void navigator.clipboard

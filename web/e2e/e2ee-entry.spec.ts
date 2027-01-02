@@ -1,14 +1,14 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 
 /**
- * Вход в шифрованную встречу глазами человека (Р-196): переключатель при создании, ссылка с секретом в окне
- * «Пригласить» — у создавшей и у вошедшего по её ссылке, — пометка на предвходе, вход по коду с допуском у двери и
- * страница отказа вместо открытой встречи.
+ * Вход в шифрованную встречу глазами человека (Р-196, Р-210): своя плита на главной, ссылка с секретом в окне
+ * «Пригласить» — у создавшей и у вошедшего по её ссылке, — пометка на предвходе, вход по коду с допуском у двери,
+ * обычная встреча с соседней плиты, едва вышли из шифрованной, и страница отказа вместо открытой встречи.
  *
  * Идёт там, где сервер такие встречи предлагает (`capabilities.e2ee`), то есть на стенде через `scripts/stand-dev.mjs`;
  * иначе сценарий себя пропускает. Служебного флага и `window.__cordE2ee` здесь нет намеренно: всё, что сценарий
  * нажимает и читает, есть на экране. Кто чьи кадры открыл, проверяет соседний `e2ee-meeting.spec.ts`. Встреч создаётся
- * две на прогон: у ядра — десять в час с адреса.
+ * три на прогон: у ядра — десять в час с адреса. Место и состояния плиты — `sealed-button.spec.ts`, без ядра.
  */
 
 let offer: string | undefined;
@@ -43,19 +43,19 @@ type Person = Awaited<ReturnType<typeof person>>;
 
 const connected = (page: Page) =>
   expect(page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 25_000 });
-const encryption = (page: Page) => page.getByRole('switch', { name: 'Сквозное шифрование' });
 const label = (page: Page) => page.getByText('Зашифрованная встреча', { exact: true });
 const mark = (page: Page, phrase: RegExp) => page.getByRole('button', { name: phrase });
 const SECURED = /^Встреча зашифрована сквозным шифрованием/;
 const MIXED = /^Встреча зашифрована\. Не все участники проверены/;
 
-/** «Новая встреча» → «Начать встречу»; возвращает тело запроса создания. */
-async function create({ page, name }: Person, encrypted: boolean) {
+/** Плита главной → «Начать встречу»; возвращает тело запроса создания. */
+async function create({ page, name }: Person, plate: 'Новая встреча' | 'Шифрованная встреча') {
   await page.goto('/');
-  await page.getByRole('button', { name: /Новая встреча/ }).click();
+  await page.getByRole('button', { name: plate, exact: true }).click();
   await page.getByLabel('Ваше имя').fill(name);
-  await expect(encryption(page)).toBeVisible();
-  if ((await encryption(page).isChecked()) !== encrypted) await encryption(page).click();
+  // Какая это будет встреча, экран говорит сам, а менять здесь нечего.
+  await expect(label(page)).toHaveCount(plate === 'Шифрованная встреча' ? 1 : 0);
+  await expect(page.getByRole('switch')).toHaveCount(1);
   const creation = page.waitForRequest(
     (request) => request.method() === 'POST' && /\/api\/v1\/rooms$/.test(request.url()),
   );
@@ -72,7 +72,7 @@ async function enter({ page, name }: Person) {
 
 const secretOf = (link: string) => /[#&]k=([A-Za-z0-9_-]{22})(?:&|$)/.exec(link)?.[1];
 
-test('шифрованная встреча: переключатель, ссылка создавшей и ссылка вошедшего, пометка, вход по коду', async ({
+test('шифрованная встреча: своя плита, ссылка создавшей и ссылка вошедшего, пометка, вход по коду', async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -84,8 +84,8 @@ test('шифрованная встреча: переключатель, ссы�
   ];
   const everyone = [anna, boris, gleb, vera];
   try {
-    await test.step('1. создала с переключателем: встреча зашифрована', async () => {
-      expect(await create(anna, true)).toMatchObject({ e2ee: true });
+    await test.step('1. создала плитой «Шифрованная встреча»: встреча зашифрована', async () => {
+      expect(await create(anna, 'Шифрованная встреча')).toMatchObject({ e2ee: true });
       await expect(mark(anna.page, SECURED)).toBeVisible({ timeout: 20_000 });
     });
 
@@ -188,6 +188,19 @@ test('шифрованная встреча: переключатель, ссы�
       await expect(dialog.getByRole('link')).toHaveCount(0);
     });
 
+    await test.step('вышла и сразу начала обычную: плита «Новая встреча» прошлого выбора не помнит', async () => {
+      // Сначала выйти: в двух встречах сразу не бывают, и о прежней спросил бы экран новой (`one-meeting.spec.ts`).
+      const left = anna.page.waitForResponse(
+        (response) =>
+          /\/commands$/.test(response.url()) &&
+          (response.request().postDataJSON() as { type?: string }).type === 'leave',
+      );
+      await anna.page.getByRole('button', { name: 'Выйти из встречи', exact: true }).click();
+      expect((await left).ok(), 'ядро знает, что она вышла').toBe(true);
+      expect((await create(anna, 'Новая встреча')).e2ee).toBe(false);
+      await expect(anna.page.getByRole('button', { name: /^Встреча зашифрована/ })).toHaveCount(0);
+    });
+
     await test.step('секрета ссылки ни в сети, ни в консоли не было ни у кого', () => {
       for (const { name, said } of everyone) {
         expect(said.length, name).toBeGreaterThan(10);
@@ -203,8 +216,8 @@ test('ссылка с секретом, а встреча открытая: ст
   test.setTimeout(90_000);
   const [host, tricked] = [await person(browser, 'Анна'), await person(browser, 'Обманутый')];
   try {
-    // Выключенный переключатель назван вслух: промолчать значило бы положиться на режим сервера.
-    expect((await create(host, false)).e2ee).toBe(false);
+    // Обычная названа вслух: промолчать значило бы положиться на режим сервера.
+    expect((await create(host, 'Новая встреча')).e2ee).toBe(false);
     await expect(host.page.getByRole('button', { name: /^Встреча зашифрована/ })).toHaveCount(0);
     await host.page.getByRole('button', { name: 'Пригласить участников', exact: true }).click();
     const link = await host.page.getByRole('textbox', { name: 'Ссылка приглашения' }).inputValue();

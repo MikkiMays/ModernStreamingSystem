@@ -89,6 +89,23 @@ describe('tokens.css', () => {
     },
   );
 
+  it.each(['light', 'dark', ...Object.keys(PALETTES)])(
+    'плита «Шифрованная встреча» читается — и под курсором, где её тон светлее: %s',
+    (name) => {
+      const vars = theme(tokens, name);
+      const color = (name: string) => resolve(vars, vars[name]!);
+      const fill = color('--sealed-fill');
+      // `color-mix` в таблице пар не разбирается: доля белого берётся из самого токена.
+      const white = /^color-mix\(in srgb, var\(--palette-white\) (\d+)%, var\(--sealed-fill\)\)$/;
+      const hover = mix('#ffffff', fill, Number(white.exec(vars['--sealed-fill-hover']!)![1]) / 100);
+      const weak = ['--on-sealed', '--sealed-quiet']
+        .flatMap((text) => [fill, hover].map((back) => ({ text, back, ratio: contrast(color(text), back) })))
+        .filter(({ ratio }) => ratio < 4.5);
+      expect(weak).toEqual([]);
+      expect(hover).not.toBe(fill);
+    },
+  );
+
   it('z-index: меню 40, диалоги 50 — как договорено', () => {
     const vars = theme(tokens, 'light');
     expect(vars['--z-menu']).toBe('40');

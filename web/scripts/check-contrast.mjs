@@ -152,6 +152,9 @@ export const PAIRS = {
     ['--on-accent', '--accent-fill', 4.5],
     ['--on-accent', '--accent-fill-hover', 4.5],
     ['--on-accent', '--accent-fill-active', 4.5],
+    // Плита «Шифрованная встреча» на главной (Р-210); её тон под курсором — в `tokens.test.ts`.
+    ['--on-sealed', '--sealed-fill', 4.5],
+    ['--sealed-quiet', '--sealed-fill', 4.5],
     ['--danger', '--bg', 4.5],
     ['--danger', '--surface-1', 4.5],
     ['--danger', '--danger-soft', 4.5],
@@ -195,6 +198,9 @@ export const PAIRS = {
     ['--on-accent', '--accent-fill', 4.5],
     ['--on-accent', '--accent-fill-hover', 4.5],
     ['--on-accent', '--accent-fill-active', 4.5],
+    // Плита «Шифрованная встреча» на главной (Р-210); её тон под курсором — в `tokens.test.ts`.
+    ['--on-sealed', '--sealed-fill', 4.5],
+    ['--sealed-quiet', '--sealed-fill', 4.5],
     ['--danger', '--bg', 4.5],
     ['--danger', '--surface-1', 4.5],
     ['--danger', '--danger-soft', 4.5],

@@ -1,7 +1,8 @@
 import type { Admission } from '../api/types';
 import { t } from '../i18n';
 import type { LayerClass } from '../media/capabilities';
-import { declareCaps, settleCaps } from './client-kind';
+import { layerClassOf } from '../media/layer-class';
+import { clientKind, declareCaps, settleCaps } from './client-kind';
 import type { Meeting } from './meeting';
 import { Store } from './store';
 import { noteError } from './support';
@@ -105,7 +106,7 @@ export async function encryptMeeting(meeting: Meeting, host: EncryptionHost): Pr
 const DEV_FLAG = 'cord:dev:e2ee';
 /**
  * Служебный флаг разработчика: служебные сведения шифрованной встречи (`window.__cordE2ee`) и умение там, где вживую ещё
- * не проверяли (Р-197). Встреч он не создаёт: их создаёт переключатель на экране входа (Р-196).
+ * не проверяли (Р-197). Встреч он не создаёт: их создаёт кнопка «Шифрованная встреча» на главной (Р-210).
  */
 export const devEncryption = () => localStorage.getItem(DEV_FLAG) === '1';
 /** Его ставят и на `/e2ee-check`: у телефона консоли нет. */
@@ -141,7 +142,8 @@ export const encryptionDebug = (): EncryptionDebug | null =>
 
 // --- умение ------------------------------------------------------------------------------------------------------
 
-type Offer = 'off' | 'optin' | 'default';
+const OFFERS = ['off', 'optin', 'default'] as const;
+type Offer = (typeof OFFERS)[number];
 /** Предлагает ли сервер новые шифрованные встречи. Он не сказал или сказал незнакомое — `off`; начатые идут и тогда. */
 export const encryptionOffered = new Store<Offer>('off');
 /**
@@ -149,6 +151,28 @@ export const encryptionOffered = new Store<Offer>('off');
  * обещать его можно, только когда он предлагает и то и другое.
  */
 export const chatOffered = new Store(false);
+
+/**
+ * Прошлый ответ сервера о шифрованных встречах — с устройства. По нему главная решает с первого кадра, рисовать ли плиту
+ * «Шифрованная встреча» (Р-210). БОЛЬШЕ ОН НЕ РЕШАЕТ НИЧЕГО: что создаётся и куда входят, говорят только живой ответ
+ * ({@link encryptionOffered}) и пропуск, — сервер с тех пор мог передумать. `null` — здесь он ещё не отвечал.
+ */
+const OFFER_KEY = 'cord:e2ee:offer';
+export function rememberedOffer(): Offer | null {
+  try {
+    const kept = localStorage.getItem(OFFER_KEY);
+    return OFFERS.find((offer) => offer === kept) ?? null;
+  } catch {
+    return null;
+  }
+}
+function rememberOffer(offer: Offer): void {
+  try {
+    localStorage.setItem(OFFER_KEY, offer);
+  } catch {
+    /* Хранилище закрыто или полно: главная в следующий раз подождёт ответа. */
+  }
+}
 
 /**
  * Где шифрованные встречи проверены вживую (Р-197). Класс не судит, умеет ли браузер, — это решает запуск; он говорит, где
@@ -164,6 +188,21 @@ export function classChecked(name: LayerClass): boolean {
   const { userAgent, maxTouchPoints } = navigator;
   if (!CHECKED.includes(name) || (/\bLinux\b/.test(userAgent) && maxTouchPoints > 1)) return false;
   return name !== 'chromium' || userAgent.includes('Chrome/');
+}
+
+/**
+ * Чего странице не хватает наверняка — видно сразу, без запроса и без запуска: вид клиента и класс браузера. `null` —
+ * отсюда не видно, судит запуск (`e2ee/meeting/capability.ts`): с этого вопроса начинает и он.
+ */
+export function surelyLacking(): 'kind' | 'class' | null {
+  // Приложения и Telegram получают умение своими шагами.
+  if (clientKind() !== 'web') return 'kind';
+  try {
+    // Флаг разработчика не спрашивает только о классе: им и проверяют вживую следующие.
+    return classChecked(layerClassOf()) || devEncryption() ? null : 'class';
+  } catch {
+    return 'class';
+  }
 }
 
 /** Через сколько проверка, которой помешала сеть, повторяется сама — один раз. */
@@ -190,8 +229,10 @@ export function allowEncryption(): void {
 
 /** Что сервер сказал о шифрованных встречах — каждым ответом о себе. */
 export function serverEncryption(mode: string | undefined, chat = false): void {
-  encryptionOffered.set(mode === 'optin' || mode === 'default' ? mode : 'off');
-  chatOffered.set(chat && encryptionOffered.get() !== 'off');
+  const offer = mode === 'optin' || mode === 'default' ? mode : 'off';
+  encryptionOffered.set(offer);
+  rememberOffer(offer);
+  chatOffered.set(chat && offer !== 'off');
   first();
 }
 

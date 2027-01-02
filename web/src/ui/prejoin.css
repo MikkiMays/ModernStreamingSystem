@@ -253,6 +253,32 @@
   height: var(--icon-sm);
   stroke-width: var(--icon-stroke);
 }
+/* Новая встреча будет шифрованной (Р-210): строка среди решений о ней, но не решение — выбрали на главной. */
+.prejoin-sealed {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-0-5) var(--space-2);
+}
+.prejoin-sealed > svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  stroke-width: var(--icon-stroke);
+  color: var(--accent);
+}
+.prejoin-sealed__title,
+.prejoin-sealed__line {
+  margin: 0;
+}
+.prejoin-sealed__title {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+.prejoin-sealed__line {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
 /* Ссылка меняет, кому доверяет устройство (Р-199): слова — над кнопкой, о которой они. */
 .prejoin-link {
   display: grid;

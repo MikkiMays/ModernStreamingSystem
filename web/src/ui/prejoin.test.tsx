@@ -5,8 +5,14 @@ import { ApiError, publicApi } from '../api/client';
 import { accountApi } from '../core/telegram-account';
 import { noteChat } from '../core/chat-shelf';
 import * as encryption from '../core/meeting-encryption';
-import { rememberCreateChoice } from '../core/encryption-choice';
-import { noteLinkSecret, noteName, rememberMode, secretFor, typedName } from '../core/meeting-mode';
+import {
+  type MeetingKind,
+  noteLinkSecret,
+  noteName,
+  rememberMode,
+  secretFor,
+  typedName,
+} from '../core/meeting-mode';
 import { setAutoJoin } from '../core/favorites';
 import type { Destination } from '../core/invitation';
 import { Prejoin } from './Prejoin';
@@ -16,7 +22,7 @@ import { nodeProbe } from '../media/node-probe';
 vi.mock('../api/client', async (load) => ({
   ...(await load<typeof import('../api/client')>()),
   prepareHuman: vi.fn(),
-  publicApi: { create: vi.fn(), join: vi.fn(), joinCode: vi.fn() },
+  publicApi: { capabilities: vi.fn(), create: vi.fn(), join: vi.fn(), joinCode: vi.fn() },
 }));
 // Модуль встречи предвход только подгружает заранее — здесь он не нужен.
 vi.mock('../media/session', () => ({}));
@@ -61,8 +67,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const show = (onJoin = vi.fn()) => {
-  render(<Prejoin destination={null} onBack={vi.fn()} onJoin={onJoin} />);
+const show = (kind: MeetingKind = 'open', onJoin = vi.fn()) => {
+  render(<Prejoin destination={null} kind={kind} onBack={vi.fn()} onJoin={onJoin} />);
   return onJoin;
 };
 
@@ -554,14 +560,13 @@ describe('шифрованная встреча (Р-194)', () => {
     encryption.encryptionOffered.set('off');
     encryption.encryptionAbility.set('off');
   });
-  /** Сервер такие встречи предлагает, страница умеет, и переключатель включён. */
-  const chosen = () => {
+  /** Сервер такие встречи предлагает, страница умеет. */
+  const ready = () => {
     encryption.encryptionOffered.set('optin');
     encryption.encryptionAbility.set('ok');
-    rememberCreateChoice(true);
   };
-  const start = async () => {
-    const onJoin = show();
+  const start = async (kind: MeetingKind) => {
+    const onJoin = show(kind);
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Начать встречу' })));
     return onJoin;
   };
@@ -570,30 +575,23 @@ describe('шифрованная встреча (Р-194)', () => {
   const asked = (fetched: { mock: { calls: unknown[][] } }) =>
     fetched.mock.calls.filter(([url]) => url !== '/api/v1/t');
 
-  it.each([
-    ['без служебного флага', () => {}],
-    ['служебный флаг встреч не создаёт', () => localStorage.setItem('cord:dev:e2ee', '1')],
-  ])('сервер шифрования не предлагает, %s — запрос создания прежний, знак в знак', async (_, set) => {
-    set();
+  it('служебный флаг разработчика встреч не создаёт: обычная остаётся обычной', async () => {
+    localStorage.setItem('cord:dev:e2ee', '1');
+    ready();
     vi.mocked(publicApi.create).mockResolvedValue(created({}));
-    const onJoin = await start();
-    expect(JSON.stringify(body())).toBe(
-      JSON.stringify({
-        commandId: body().commandId,
-        ...{ title: 'Наша встреча', name: 'Ника', approvalRequired: false, integrationsAllowed: true },
-      }),
-    );
+    const onJoin = await start('open');
+    expect(body()).toMatchObject({ e2ee: false });
     expect(onJoin).toHaveBeenCalledOnce();
   });
 
   it('просит шифрованную; новый секрет — только на устройстве и в ссылке из буфера', async () => {
-    chosen();
+    ready();
     const clipboard = { writeText: vi.fn(async () => {}) };
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
     const fetched = vi.fn();
     vi.stubGlobal('fetch', fetched);
     vi.mocked(publicApi.create).mockResolvedValue(created());
-    const onJoin = await start();
+    const onJoin = await start('sealed');
     expect(body()).toMatchObject({ e2ee: true, title: 'Наша встреча' });
     const secret = secretFor(ROOM)!;
     expect(secret.k).toHaveLength(22);
@@ -612,11 +610,11 @@ describe('шифрованная встреча (Р-194)', () => {
   });
 
   it('просили шифрованную, а сервер создал открытую — она закрыта этим же пропуском, и внутрь не идём', async () => {
-    chosen();
+    ready();
     const command = vi.fn(async (_: string, __: RequestInit) => new Response('{}'));
     vi.stubGlobal('fetch', command);
     vi.mocked(publicApi.create).mockResolvedValue({ ...(created({}) as object), roomId: 'open' } as never);
-    const onJoin = await start();
+    const onJoin = await start('sealed');
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Сервер не создал зашифрованную встречу. Встреча не начата',
     );
@@ -635,16 +633,16 @@ describe('шифрованная встреча (Р-194)', () => {
     const own = { k: 'QEFCQ0RFRkdISUpLTE1OTw', kg: null };
     const known = (e2ee?: number) =>
       ({ ...(created(e2ee === undefined ? {} : { e2ee }) as object), roomId: KNOWN }) as never;
-    it.each<[string, () => void, number | undefined, string]>([
-      ['шифрованную', chosen, 1, 'Сервер не создал зашифрованную встречу. Встреча не начата'],
+    it.each<[string, MeetingKind, number | undefined, string]>([
+      ['шифрованную', 'sealed', 1, 'Сервер не создал зашифрованную встречу. Встреча не начата'],
       [
         'шифрованную, и та открыта',
-        chosen,
+        'sealed',
         undefined,
         'Сервер не создал зашифрованную встречу. Встреча не начата',
       ],
-      ['обычную', () => {}, 1, 'Не удалось войти во встречу — попробуйте ещё раз'],
-    ])('%s', async (_, ready, e2ee, words) => {
+      ['обычную', 'open', 1, 'Не удалось войти во встречу — попробуйте ещё раз'],
+    ])('%s', async (_, kind, e2ee, words) => {
       noteLinkSecret(KNOWN, own);
       rememberMode(KNOWN, 1, { typed: '700700700' });
       ready();
@@ -653,7 +651,7 @@ describe('шифрованная встреча (Р-194)', () => {
       const command = vi.fn(async (_: string, __: RequestInit) => new Response('{}'));
       vi.stubGlobal('fetch', command);
       vi.mocked(publicApi.create).mockResolvedValue(known(e2ee));
-      const onJoin = await start();
+      const onJoin = await start(kind);
       expect(await screen.findByRole('alert')).toHaveTextContent(words);
       expect(onJoin).not.toHaveBeenCalled();
       const sent = asked(command) as [string, RequestInit][];
@@ -671,12 +669,12 @@ describe('шифрованная встреча (Р-194)', () => {
   });
 
   it('ответ о созданной потерялся — та же команда приносит её же, и в неё входят', async () => {
-    chosen();
+    ready();
     const roomId = '70717273-7475-7677-7879-7a7b7c7d7e7f';
     vi.mocked(publicApi.create)
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
       .mockResolvedValue({ ...(created() as object), roomId } as never);
-    const onJoin = await start();
+    const onJoin = await start('sealed');
     expect(onJoin).not.toHaveBeenCalled();
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Начать встречу' })));
     const [first, second] = vi.mocked(publicApi.create).mock.calls;
@@ -702,14 +700,15 @@ describe('шифрованная встреча (Р-194)', () => {
   });
 });
 
-describe('переключатель сквозного шифрования (Р-196)', () => {
+describe('вид встречи выбран на главной (Р-210)', () => {
   const ROOM = '20212223-2425-2627-2829-2a2b2c2d2e2f';
   const ON =
     'Войти в такую встречу пока можно только с компьютера, из свежей версии Chrome, Яндекс Браузера, Edge или Firefox. Чат, файлы и доска в ней выключены';
   const CANNOT =
     'Сквозное шифрование пока работает только на компьютере, в свежей версии Chrome, Яндекс Браузера, Edge или Firefox';
   const NOT_CREATED = 'Сервер не создал зашифрованную встречу. Встреча не начата';
-  const WITHDRAWN = 'Сервер больше не предлагает шифрованные встречи. Новая встреча будет открытой';
+  const NOT_OFFERED = 'Сервер сейчас не создаёт шифрованные встречи. Встреча не начата';
+  const AGAIN = 'Попробовать ещё раз';
   const { encryptionOffered: offer, encryptionAbility: ability } = encryption;
   const created = (e2ee?: number) =>
     ({
@@ -717,13 +716,17 @@ describe('переключатель сквозного шифрования (Р
       inviteUrl: `${location.origin}/join/${ROOM}#invite=${'a'.repeat(43)}`,
       snapshot: { code: '123456789', e2ee },
     }) as never;
+  /** Что сервер говорит о себе, когда его спросят. */
+  const says = (mode: string) => vi.mocked(publicApi.capabilities).mockResolvedValue({ e2ee: mode } as never);
   beforeEach(() => {
     vi.spyOn(nodeProbe, 'preferred').mockResolvedValue({ node: null, measures: [] });
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response('{}')),
     );
-    vi.mocked(publicApi.create).mockResolvedValue(created());
+    // Сервер делает, о чём просят: шифрованную — шифрованной.
+    vi.mocked(publicApi.create).mockImplementation(async ({ e2ee }) => created(e2ee ? 1 : undefined));
+    says('optin');
     offer.set('optin');
     ability.set('ok');
   });
@@ -731,165 +734,121 @@ describe('переключатель сквозного шифрования (Р
     offer.set('off');
     ability.set('off');
     vi.mocked(publicApi.create).mockReset();
+    vi.mocked(publicApi.capabilities).mockReset();
   });
-  const toggle = () => screen.queryByRole('switch', { name: /^Сквозное шифрование/ });
   const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })));
   const start = () => press('Начать встречу');
   const sent = () => vi.mocked(publicApi.create).mock.calls.map(([body]) => body);
-
-  it('сервер шифрования не предлагает — переключателя нет и при запомненном «да»; запрос прежний, знак в знак', async () => {
+  const again = () => screen.queryByRole('button', { name: AGAIN });
+  /** Ответ сервера о себе в пути: придёт, когда скажет тест. До тех пор страница знает столько же, сколько при «нет». */
+  const late = () => {
     offer.set('off');
-    rememberCreateChoice(true);
-    const onJoin = show();
-    expect(toggle()).toBeNull();
-    expect(screen.getAllByRole('switch')).toHaveLength(1);
-    await start();
-    expect(JSON.stringify(sent())).toBe(
-      JSON.stringify([
-        {
-          commandId: sent()[0]!.commandId,
-          ...{ title: 'Наша встреча', name: 'Ника', approvalRequired: false, integrationsAllowed: true },
-        },
-      ]),
+    let tell!: (mode: string) => void;
+    let fail!: () => void;
+    vi.mocked(publicApi.capabilities).mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          tell = (mode) => resolve({ e2ee: mode } as never);
+          fail = () => reject(new TypeError('Failed to fetch'));
+        }),
     );
-    expect(onJoin).toHaveBeenCalledOnce();
-  });
+    return {
+      answer: (mode: string) => act(async () => tell(mode)),
+      fail: () => act(async () => fail()),
+    };
+  };
 
-  it('optin — сразу после интеграций, выключен и без пояснения; открытая встреча названа открытой', async () => {
-    show();
-    expect(screen.getAllByRole('switch')[1]).toBe(toggle());
-    expect(toggle()).not.toBeChecked();
-    expect(toggle()).toBeEnabled();
-    expect(screen.queryByText(ON)).toBeNull();
-    await start();
-    expect(sent()[0]!.e2ee).toBe(false);
-  });
+  describe('экран', () => {
+    it.each(['off', 'optin', 'default'] as const)(
+      'обычная, сервер «%s»: ни переключателя, ни слова о шифровании — выбирать здесь нечего',
+      (mode) => {
+        offer.set(mode);
+        show('open');
+        expect(screen.getAllByRole('switch')).toHaveLength(1);
+        expect(screen.queryByText(/шифр/i)).toBeNull();
+      },
+    );
 
-  it('default — включён, с пояснением', () => {
-    offer.set('default');
-    show();
-    expect(toggle()).toBeChecked();
-    expect(screen.getByText(ON)).toBeInTheDocument();
-  });
+    it.each(['off', 'optin', 'default'] as const)(
+      'шифрованная, сервер «%s»: на месте переключателя — что это за встреча и откуда в неё войдут',
+      (mode) => {
+        offer.set(mode);
+        show('sealed');
+        expect(screen.getAllByRole('switch')).toHaveLength(1);
+        const note = screen.getByText('Зашифрованная встреча').closest('.prejoin-sealed')!;
+        expect(note).toHaveTextContent(ON);
+        expect(note.querySelector('.lucide-lock')).toHaveAttribute('aria-hidden', 'true');
+        const integrations = screen.getByRole('switch');
+        expect(integrations.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+        expect(screen.getByRole('button', { name: 'Начать встречу' })).toBeEnabled();
+      },
+    );
 
-  it('сервер даёт чат — чата среди выключенного нет', () => {
-    encryption.chatOffered.set(true);
-    offer.set('default');
-    show();
-    expect(screen.getByText(ON.replace('Чат, файлы', 'Файлы'))).toBeInTheDocument();
-    encryption.chatOffered.set(false);
+    it('сервер даёт чат — чата среди выключенного нет', () => {
+      encryption.chatOffered.set(true);
+      show('sealed');
+      expect(screen.getByText(ON.replace('Чат, файлы', 'Файлы'))).toBeInTheDocument();
+      encryption.chatOffered.set(false);
+    });
   });
 
   /**
-   * Молчание ядро читает по своему режиму, каким он стал к запросу: при `default` оно значит «зашифруй». Поэтому, пока
-   * переключатель на экране слушается, выбор назван вслух.
+   * Молчание ядро читает по своему режиму, каким он стал к запросу: при `default` оно значит «зашифруй». Поэтому вид
+   * назван всегда, что бы страница о сервере ни знала.
    */
-  it.each([
-    ['off', null, 'ok', undefined],
-    ['optin', false, 'ok', false],
-    ['optin', false, 'checking', false],
-    ['optin', false, 'unsure', false],
-    ['optin', true, 'ok', true],
-    ['default', true, 'ok', true],
-    ['default', false, 'ok', false],
-    ['default', false, 'checking', false],
-    ['default', false, 'unsure', false],
-    ['optin', null, 'cannot', undefined],
-    ['default', null, 'cannot', undefined],
-  ] as const)('%s, переключатель %s, умение «%s» — в запросе e2ee: %s', async (offered, on, able, field) => {
-    // Память страницы о секретах — одна на файл: встреча у каждой строки своя.
-    const room = `${offered} ${on} ${able}`;
-    vi.mocked(publicApi.create).mockResolvedValue({
-      ...(created(field ? 1 : undefined) as object),
-      roomId: room,
-    } as never);
-    offer.set(offered);
-    ability.set(able);
-    const onJoin = show();
-    if (on !== null && toggle()!.getAttribute('aria-checked') !== `${on}`) fireEvent.click(toggle()!);
-    await start();
-    const [body] = sent();
-    expect(body!.e2ee).toBe(field);
-    expect('e2ee' in body!).toBe(field !== undefined);
-    expect(secretFor(room) !== null).toBe(field === true);
-    expect(onJoin).toHaveBeenCalledOnce();
-  });
-
-  it('пока ждали, сервер перешёл на default — выключенный переключатель сказал своё в обоих запросах', async () => {
-    vi.mocked(publicApi.create).mockRejectedValueOnce(
-      new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30),
+  describe('запрос называет вид сам', () => {
+    const modes = ['off', 'optin', 'default'] as const;
+    const states = ['off', 'checking', 'ok', 'unsure', 'cannot'] as const;
+    it.each(modes.flatMap((mode) => states.map((able) => [mode, able] as const)))(
+      'обычная: сервер «%s», умение «%s» — открытая, и секрета у неё нет',
+      async (mode, able) => {
+        offer.set(mode);
+        ability.set(able);
+        // Память страницы о секретах — одна на файл: встреча у каждой строки своя.
+        const roomId = `open ${mode} ${able}`;
+        vi.mocked(publicApi.create).mockResolvedValue({ ...(created() as object), roomId } as never);
+        const onJoin = show('open');
+        await start();
+        expect(JSON.stringify(sent())).toBe(
+          JSON.stringify([
+            {
+              commandId: sent()[0]!.commandId,
+              ...{ title: 'Наша встреча', name: 'Ника', approvalRequired: false, integrationsAllowed: true },
+              e2ee: false,
+            },
+          ]),
+        );
+        expect(secretFor(roomId)).toBeNull();
+        expect(onJoin).toHaveBeenCalledOnce();
+        // Обычной встрече ответ о шифровании не нужен, и ждать его незачем.
+        expect(publicApi.capabilities).not.toHaveBeenCalled();
+      },
     );
-    show();
-    await start();
-    act(() => offer.set('default'));
-    await press('Попробовать сейчас');
-    expect(sent().map(({ e2ee }) => e2ee)).toEqual([false, false]);
-  });
 
-  it('выбор человека запомнен и ждёт его при следующем открытии', () => {
-    show();
-    fireEvent.click(toggle()!);
-    expect(toggle()).toBeChecked();
-    cleanup();
-    show();
-    expect(toggle()).toBeChecked();
-    fireEvent.click(toggle()!);
-    cleanup();
-    offer.set('default');
-    show();
-    expect(toggle()).not.toBeChecked();
-  });
-
-  it.each(['checking', 'unsure', 'ok'] as const)('умение %s — переключатель слушается', (now) => {
-    ability.set(now);
-    show();
-    fireEvent.click(toggle()!);
-    expect(toggle()).toBeChecked();
-  });
-
-  it('браузер не умеет — выключен и неактивен со своими словами; поля нет, даже если выбор запомнен', async () => {
-    rememberCreateChoice(true);
-    ability.set('checking');
-    show();
-    expect(toggle()).toBeChecked();
-    act(() => ability.set('cannot'));
-    expect(toggle()).not.toBeChecked();
-    expect(toggle()).toHaveAttribute('aria-disabled', 'true');
-    // Подпись «Сквозное шифрование» стоит прямо над этими словами: повторять её они не должны.
-    expect(
-      screen.getByText(
-        'Пока только на компьютере, в свежей версии Chrome, Яндекс Браузера, Edge или Firefox',
+    it.each(
+      (['optin', 'default'] as const).flatMap((mode) =>
+        (['checking', 'ok', 'unsure'] as const).map((able) => [mode, able] as const),
       ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(CANNOT)).toBeNull();
-    expect(screen.queryByText(ON)).toBeNull();
-    await start();
-    expect(sent()).toHaveLength(1);
-    expect(sent()[0]).not.toHaveProperty('e2ee');
-    expect(toggle()).not.toBeChecked();
+    )('шифрованная: сервер «%s», умение «%s»', async (mode, able) => {
+      offer.set(mode);
+      ability.set(able);
+      const roomId = `sealed ${mode} ${able}`;
+      vi.mocked(publicApi.create).mockResolvedValue({ ...(created(1) as object), roomId } as never);
+      const onJoin = show('sealed');
+      await start();
+      expect(sent()).toEqual([expect.objectContaining({ e2ee: true, title: 'Наша встреча' })]);
+      expect(secretFor(roomId)).not.toBeNull();
+      expect(onJoin).toHaveBeenCalledOnce();
+    });
   });
 
-  it('смена положения — другая встреча для сервера: новый commandId', async () => {
-    vi.mocked(publicApi.create).mockRejectedValue(new ApiError(429, 'RATE_LIMITED', 'Слишком часто'));
-    show();
-    await start();
-    await start();
-    fireEvent.click(toggle()!);
-    await start();
-    const [first, second, third] = sent().map(({ commandId }) => commandId);
-    expect(second).toBe(first);
-    expect(third).not.toBe(first);
-  });
-
-  it('включён — просит шифрованную; секрет не уходит ни в адрес, ни в тело, ни в заголовки', async () => {
+  it('секрет шифрованной не уходит ни в адрес, ни в тело, ни в заголовки', async () => {
     const real = await vi.importActual<typeof import('../api/client')>('../api/client');
     vi.mocked(publicApi.create).mockImplementation(real.publicApi.create);
     const requests = vi.mocked(fetch);
     requests.mockImplementation(async () => Response.json(created(1)));
-    const onJoin = show();
-    fireEvent.click(toggle()!);
+    const onJoin = show('sealed');
     await start();
-    expect(sent()[0]).toMatchObject({ e2ee: true, title: 'Наша встреча' });
     expect(onJoin).toHaveBeenCalledOnce();
     const { k } = secretFor(ROOM)!;
     expect(k).toHaveLength(22);
@@ -898,92 +857,208 @@ describe('переключатель сквозного шифрования (Р
     expect(JSON.stringify(requests.mock.calls)).not.toContain(k);
   });
 
-  it('сервер создал открытую — «Попробовать ещё раз» просит шифрованную новой командой', async () => {
-    const onJoin = show();
-    fireEvent.click(toggle()!);
-    await start();
-    expect(screen.getByRole('alert')).toHaveTextContent(NOT_CREATED);
-    vi.mocked(publicApi.create).mockResolvedValue(created(1));
-    await press('Попробовать ещё раз');
-    const [first, second] = sent();
-    expect(second).toEqual({ ...first, commandId: expect.any(String) });
-    expect(second!.e2ee).toBe(true);
-    expect(second!.commandId).not.toBe(first!.commandId);
-    expect(onJoin).toHaveBeenCalledOnce();
-  });
+  describe('шифрованная — или никакой', () => {
+    /** Что бы дальше ни нажимали, открытой с этого экрана не просили. */
+    const neverOpen = async (onJoin: ReturnType<typeof show>) => {
+      for (const name of ['Начать встречу', AGAIN, 'Начать встречу'])
+        if (screen.queryByRole('button', { name })) await press(name);
+      expect(sent().filter(({ e2ee }) => e2ee !== true)).toEqual([]);
+      for (const [admission] of onJoin.mock.calls) expect(admission.snapshot.e2ee).toBe(1);
+    };
 
-  it('другой отказ и снятый переключатель «ещё раз» не предлагают', async () => {
-    show();
-    fireEvent.click(toggle()!);
-    await start();
-    const again = () => screen.queryByRole('button', { name: 'Попробовать ещё раз' });
-    expect(again()).toBeInTheDocument();
-    fireEvent.click(toggle()!);
-    expect(again()).toBeNull();
-    fireEvent.click(toggle()!);
-    vi.mocked(publicApi.create).mockRejectedValue(new ApiError(429, 'RATE_LIMITED', 'Слишком часто'));
-    await start();
-    expect(screen.getByRole('alert')).toHaveTextContent('Слишком часто');
-    expect(again()).toBeNull();
-  });
+    describe('ответ сервера ещё в пути: «Начать» ждёт его', () => {
+      it.each(['optin', 'default'])('пришёл «%s» — создана шифрованная', async (mode) => {
+        const { answer } = late();
+        const onJoin = show('sealed');
+        await start();
+        expect(screen.getByRole('button', { name: 'Подключаемся…' })).toHaveAttribute('aria-busy', 'true');
+        expect([sent(), screen.queryByRole('alert')]).toEqual([[], null]);
+        await answer(mode);
+        expect(sent()).toEqual([expect.objectContaining({ e2ee: true })]);
+        expect(onJoin).toHaveBeenCalledOnce();
+      });
 
-  it('сервер передумал при включённом переключателе — он исчез; первое нажатие говорит об этом, второе создаёт открытую', async () => {
-    rememberCreateChoice(true);
-    const onJoin = show();
-    expect(toggle()).toBeChecked();
-    act(() => offer.set('off'));
-    expect(toggle()).toBeNull();
-    await start();
-    expect(screen.getByRole('alert')).toHaveTextContent(WITHDRAWN);
-    expect(screen.queryByRole('button', { name: 'Попробовать ещё раз' })).toBeNull();
-    expect(publicApi.create).not.toHaveBeenCalled();
-    await start();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(sent()).toHaveLength(1);
-    expect(sent()[0]).not.toHaveProperty('e2ee');
-    expect(onJoin).toHaveBeenCalledOnce();
-  });
+      it('пришёл «не предлагаю» — не создана никакая', async () => {
+        const { answer } = late();
+        const onJoin = show('sealed');
+        await start();
+        await answer('off');
+        expect(screen.getByRole('alert')).toHaveTextContent(NOT_OFFERED);
+        expect([sent(), onJoin.mock.calls]).toEqual([[], []]);
+        says('off');
+        await neverOpen(onJoin);
+        expect(sent()).toEqual([]);
+      });
 
-  it('переключатель и так был выключен — сервер передумал, и говорить не о чем', async () => {
-    const onJoin = show();
-    fireEvent.click(toggle()!);
-    fireEvent.click(toggle()!);
-    act(() => offer.set('off'));
-    await start();
-    expect(sent()).toHaveLength(1);
-    expect(sent()[0]).not.toHaveProperty('e2ee');
-    expect(onJoin).toHaveBeenCalledOnce();
-  });
-
-  it('«не создана», а пока её читали, предложение погасло — открытой молча не создаётся', async () => {
-    show();
-    fireEvent.click(toggle()!);
-    await start();
-    expect(screen.getByRole('alert')).toHaveTextContent(NOT_CREATED);
-    act(() => offer.set('off'));
-    await start();
-    expect(screen.getByRole('alert')).toHaveTextContent(WITHDRAWN);
-    expect(sent()).toHaveLength(1);
-  });
-
-  it.each([
-    ['сервер передумал', () => offer.set('off'), WITHDRAWN],
-    ['проверка сказала «не умеет»', () => ability.set('cannot'), CANNOT],
-  ])('%s уже после нажатия — просили шифрованную, поэтому не создаётся никакая', async (_, change, words) => {
-    let ready = () => {};
-    vi.mocked(nodeProbe.preferred).mockReturnValue(
-      new Promise((resolve) => (ready = () => resolve({ node: null, measures: [] }))),
-    );
-    rememberCreateChoice(true);
-    const onJoin = show();
-    await start();
-    await act(async () => {
-      change();
-      ready();
+      it('не пришёл — не создана никакая, и следующее нажатие спрашивает снова', async () => {
+        const { fail } = late();
+        const onJoin = show('sealed');
+        await start();
+        await fail();
+        expect(screen.getByRole('alert')).not.toBeEmptyDOMElement();
+        expect([sent(), onJoin.mock.calls]).toEqual([[], []]);
+        says('optin');
+        await start();
+        expect(sent()).toEqual([expect.objectContaining({ e2ee: true })]);
+        expect(onJoin).toHaveBeenCalledOnce();
+      });
     });
-    expect(within(screen.getByRole('alert')).getByText(words)).toBeInTheDocument();
-    expect(publicApi.create).not.toHaveBeenCalled();
-    expect(onJoin).not.toHaveBeenCalled();
+
+    it('сервер не предлагает — сказано об этом; «ещё раз» спрашивает его снова, и он передумал', async () => {
+      offer.set('off');
+      says('off');
+      const onJoin = show('sealed');
+      await start();
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_OFFERED);
+      await press(AGAIN);
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_OFFERED);
+      expect(publicApi.capabilities).toHaveBeenCalledTimes(2);
+      expect([sent(), onJoin.mock.calls]).toEqual([[], []]);
+      says('optin');
+      await press(AGAIN);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(sent()).toEqual([expect.objectContaining({ e2ee: true })]);
+      expect(onJoin).toHaveBeenCalledOnce();
+    });
+
+    it.each<[string, () => void, string]>([
+      [
+        'сервер передумал',
+        () => {
+          offer.set('off');
+          says('off');
+        },
+        NOT_OFFERED,
+      ],
+      ['проверка сказала «не умеет»', () => ability.set('cannot'), CANNOT],
+    ])('%s — до нажатия и уже после него: не создана никакая', async (_, change, words) => {
+      const early = show('sealed');
+      act(change);
+      await start();
+      expect(within(screen.getByRole('alert')).getByText(words)).toBeInTheDocument();
+      await neverOpen(early);
+      expect(sent()).toEqual([]);
+      cleanup();
+
+      says('optin');
+      offer.set('optin');
+      ability.set('ok');
+      let ready = () => {};
+      vi.mocked(nodeProbe.preferred).mockReturnValueOnce(
+        new Promise((resolve) => (ready = () => resolve({ node: null, measures: [] }))),
+      );
+      const onJoin = show('sealed');
+      await start();
+      await act(async () => {
+        change();
+        ready();
+      });
+      expect(within(screen.getByRole('alert')).getByText(words)).toBeInTheDocument();
+      await neverOpen(onJoin);
+      expect([sent(), onJoin.mock.calls]).toEqual([[], []]);
+    });
+
+    it('умения нет, а ответа сервера ещё нет — ждать его незачем', async () => {
+      late();
+      ability.set('cannot');
+      show('sealed');
+      await start();
+      expect(screen.getByRole('alert')).toHaveTextContent(CANNOT);
+      expect(again()).toBeNull();
+      expect(publicApi.capabilities).not.toHaveBeenCalled();
+    });
+
+    it('сервер создал открытую — в неё не входят; «ещё раз» просит шифрованную новой командой', async () => {
+      vi.mocked(publicApi.create).mockResolvedValueOnce(created());
+      const onJoin = show('sealed');
+      await start();
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_CREATED);
+      expect(onJoin).not.toHaveBeenCalled();
+      await press(AGAIN);
+      const [first, second] = sent();
+      expect(second).toEqual({ ...first, commandId: expect.any(String) });
+      expect(second!.e2ee).toBe(true);
+      expect(second!.commandId).not.toBe(first!.commandId);
+      expect(onJoin).toHaveBeenCalledOnce();
+    });
+
+    it('сервер создаёт одни открытые — сколько ни нажимай, внутрь не попасть', async () => {
+      vi.mocked(publicApi.create).mockResolvedValue(created());
+      const onJoin = show('sealed');
+      await start();
+      await neverOpen(onJoin);
+      expect(sent().length).toBeGreaterThan(2);
+      expect(onJoin).not.toHaveBeenCalled();
+    });
+
+    it('«не создана», а пока её читали, предложение погасло — открытая за неё не сойдёт', async () => {
+      vi.mocked(publicApi.create).mockResolvedValueOnce(created());
+      const onJoin = show('sealed');
+      await start();
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_CREATED);
+      act(() => offer.set('off'));
+      says('off');
+      await start();
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_OFFERED);
+      await neverOpen(onJoin);
+      expect(sent()).toHaveLength(1);
+    });
+
+    it('ждали места на серверах, а сервер тем временем передумал — открытая вместо шифрованной не создаётся', async () => {
+      vi.mocked(publicApi.create).mockRejectedValueOnce(
+        new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30),
+      );
+      const onJoin = show('sealed');
+      await start();
+      act(() => offer.set('off'));
+      says('off');
+      await press('Попробовать сейчас');
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_OFFERED);
+      await neverOpen(onJoin);
+      expect(sent()).toHaveLength(1);
+    });
+  });
+
+  describe('обычная шифрованной не становится', () => {
+    it.each(['optin', 'default'])('сервер ответил «%s» до нажатия и уже после него', async (mode) => {
+      for (const when of ['до', 'после']) {
+        vi.mocked(publicApi.create).mockClear();
+        offer.set('off');
+        let ready = () => {};
+        vi.mocked(nodeProbe.preferred).mockReturnValueOnce(
+          new Promise((resolve) => (ready = () => resolve({ node: null, measures: [] }))),
+        );
+        const onJoin = show('open');
+        if (when === 'до') act(() => encryption.serverEncryption(mode));
+        await start();
+        if (when === 'после') act(() => encryption.serverEncryption(mode));
+        await act(async () => ready());
+        expect(sent(), when).toEqual([expect.objectContaining({ e2ee: false })]);
+        expect(onJoin, when).toHaveBeenCalledOnce();
+        cleanup();
+      }
+    });
+
+    it('пока ждали места, сервер перешёл на default — вид назван в обоих запросах', async () => {
+      vi.mocked(publicApi.create).mockRejectedValueOnce(
+        new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30),
+      );
+      show('open');
+      await start();
+      act(() => offer.set('default'));
+      await press('Попробовать сейчас');
+      expect(sent().map(({ e2ee }) => e2ee)).toEqual([false, false]);
+    });
+
+    it('отказ — «ещё раз» не предлагает: эти слова и эта кнопка — о шифрованной', async () => {
+      vi.mocked(publicApi.create).mockRejectedValue(new ApiError(429, 'RATE_LIMITED', 'Слишком часто'));
+      show('open');
+      await start();
+      expect(screen.getByRole('alert')).toHaveTextContent('Слишком часто');
+      expect(again()).toBeNull();
+      await start();
+      expect(sent().map(({ e2ee }) => e2ee)).toEqual([false, false]);
+    });
   });
 
   describe('нажали, а встречи нет: сказано почему, и слова на виду', () => {
@@ -998,7 +1073,12 @@ describe('переключатель сквозного шифрования (Р
     const LATE = 'Не удалось начать шифрование: оно не успело подготовиться. Попробуйте ещё раз';
 
     it.each<[string, () => void, string, boolean]>([
-      ['сервер создал открытую', () => {}, NOT_CREATED, true],
+      [
+        'сервер создал открытую',
+        () => vi.mocked(publicApi.create).mockResolvedValue(created()),
+        NOT_CREATED,
+        true,
+      ],
       ['ядро умения не увидело', refuse(409, 'E2EE_CLIENT_REQUIRED', 'Слова каталога'), LATE, true],
       [
         'ядро умения не увидело, и его правда нет',
@@ -1011,18 +1091,18 @@ describe('переключатель сквозного шифрования (Р
         CANNOT,
         false,
       ],
-      ['сервер их выключил', refuse(409, 'E2EE_UNAVAILABLE', 'Шифрованные выключены'), 'выключены', false],
+      // Страница об этом ещё не знала: слова — те же, что и по ответу сервера о себе.
+      ['сервер их выключил', refuse(409, 'E2EE_UNAVAILABLE', 'Слова каталога'), NOT_OFFERED, true],
       ['слишком часто', refuse(429, 'RATE_LIMITED', 'Слишком часто'), 'Слишком часто', false],
-    ])('%s', async (_, refusal, words, again) => {
+    ])('%s', async (_, refusal, words, repeats) => {
       refusal();
-      rememberCreateChoice(true);
-      const onJoin = show();
+      const onJoin = show('sealed');
       await start();
       const alert = screen.getByRole('alert');
       expect(alert).toHaveTextContent(words);
       // «Эта встреча зашифрована» — о чужой встрече, а здесь её создавали.
       expect(alert).not.toHaveTextContent('Эта встреча');
-      expect(!!screen.queryByRole('button', { name: 'Попробовать ещё раз' })).toBe(again);
+      expect(!!again()).toBe(repeats);
       // На телефоне они ниже экрана, под липкой кнопкой: без прокрутки нажатие выглядело бы пустым.
       expect(seen.mock.contexts).toEqual([alert]);
       expect(onJoin).not.toHaveBeenCalled();
@@ -1030,7 +1110,7 @@ describe('переключатель сквозного шифрования (Р
 
     it('обычная встреча и вход — как прежде: страница сама не прокручивается', async () => {
       refuse(429, 'RATE_LIMITED', 'Слишком часто')();
-      show();
+      show('open');
       await start();
       expect(screen.getByRole('alert')).toHaveTextContent('Слишком часто');
       cleanup();
@@ -1048,23 +1128,6 @@ describe('переключатель сквозного шифрования (Р
       expect(seen).not.toHaveBeenCalled();
     });
   });
-
-  it('ждали места на серверах, а сервер тем временем передумал — открытая вместо шифрованной не создаётся', async () => {
-    rememberCreateChoice(true);
-    vi.mocked(publicApi.create).mockRejectedValueOnce(
-      new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30),
-    );
-    show();
-    await start();
-    act(() => offer.set('off'));
-    await press('Попробовать сейчас');
-    expect(screen.getByRole('alert')).toHaveTextContent(WITHDRAWN);
-    expect(publicApi.create).toHaveBeenCalledOnce();
-    // Переключателя на экране уже нет, и о том, что новая будет открытой, сказано: следующее нажатие её создаёт.
-    await start();
-    expect(sent()[1]).not.toHaveProperty('e2ee');
-    expect(sent()[1]!.commandId).not.toBe(sent()[0]!.commandId);
-  });
 });
 
 describe('пометка «Зашифрованная встреча» — когда её здесь ждут шифрованной (Р-196)', () => {
@@ -1080,7 +1143,7 @@ describe('пометка «Зашифрованная встреча» — ко�
     favorite: { roomId, title: 'Планёрка' } as never,
   });
   const invite = (roomId: string): Destination => ({ kind: 'invite', roomId, invite: 'i' });
-  const at = (destination: Destination | null) => {
+  const at = (destination: Destination) => {
     render(<Prejoin destination={destination} onBack={vi.fn()} onJoin={vi.fn()} />);
     return screen.queryByText('Зашифрованная встреча');
   };
@@ -1099,10 +1162,9 @@ describe('пометка «Зашифрованная встреча» — ко�
     expect(screen.getByRole('heading', { level: 1 }).nextElementSibling).toBe(label);
   });
 
-  it.each<[string, Destination | null]>([
+  it.each<[string, Destination]>([
     ['ссылка без секрета', invite(NEW)],
     ['код', { kind: 'code', code: '123456789' }],
-    ['создание', null],
     ['открытая из истории', recent(NEW)],
     ['открытая из избранного', favorite(NEW)],
     ['встреча беседы', { kind: 'account', target: { place: 'p-1' }, title: 'ДОТА', resumed: true }],

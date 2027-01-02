@@ -7,13 +7,14 @@ import { Settings } from './Settings';
 import { HomeTour } from './onboarding/Onboarding';
 import type { Theme } from './primitives';
 import type { Destination } from '../core/invitation';
+import type { MeetingKind } from '../core/meeting-mode';
 import type { LoginResult } from '../core/telegram-account';
 import { AccountGreeting } from './account/AccountGreeting';
 import { ToastProvider } from './kit';
 export { formatCode, openInvite, parseInvite, type Destination } from '../core/invitation';
 export { type Theme } from './primitives';
 interface HomeProps {
-  onCreate: () => void;
+  onCreate: (kind: MeetingKind) => void;
   onJoin: (destination: Destination) => void;
   /** Вернуться во встречу, идущую в соседней вкладке (T52). */
   onResume?: (admission: Admission) => void;
