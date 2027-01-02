@@ -47,18 +47,12 @@ jobs:
           name: core-test-results
           path: server/target/surefire-reports
           retention-days: 7
-  browser:
+  # Веб без браузера: переводы, формат и модульные тесты. На Windows, как и сценарии: пути и концы строк там свои.
+  web:
     runs-on: windows-2022
-    # Со сценариями шифрованных встреч (Р-204) — 39–41 мин: 40 оборвали задание на последнем спеке (02.01.2027), как
-    # раньше 30 (09.11.2026). Запас — 60.
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '25.0.2+10.0.LTS'
-          cache: maven
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.11.1'
@@ -83,6 +77,30 @@ jobs:
         working-directory: web
       - run: npm test
         working-directory: web
+  # Сценарии в браузере — двумя долями на двух машинах, у каждой свой стенд. Одним заданием со сценариями
+  # шифрованных встреч (Р-204) выходило 39–41 мин, из них сами сценарии — 28, модульные тесты — 9; предел 40 оборвал
+  # задание на последнем спеке (02.01.2027). Доли делит сам Playwright: по файлам, поровну по числу сценариев.
+  browser:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.2+10.0.LTS'
+          cache: maven
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.11.1'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
       - run: npm run build
         working-directory: web
       - run: .\mvnw.cmd -B -pl server -am package -DskipTests
@@ -103,7 +121,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw 'API generation failed' }
               git diff --exit-code -- src/api/generated.ts ../contracts/openapi.json
               if ($LASTEXITCODE -ne 0) { throw 'Generated API contracts differ from the committed files' }
-              npm run test:e2e
+              # Прямо Playwright, а не `npm run test:e2e -- …`: в PowerShell два дефиса до npm не доходят.
+              npx playwright test --shard=${{ matrix.shard }}/2
               if ($LASTEXITCODE -ne 0) { throw 'Browser scenarios failed' }
             } finally {
               Pop-Location
@@ -125,7 +144,7 @@ jobs:
         if: always()
         continue-on-error: true
         with:
-          name: browser-test-results
+          name: browser-test-results-${{ matrix.shard }}
           include-hidden-files: true
           path: |
             web/playwright-report

@@ -174,8 +174,9 @@ backlog/bin/ci-status.sh <ветка> 3           # обе репы; код 1 �
 git push origin HEAD:main                    # только fast-forward
 ```
 
-- CI ядра (`verify.yml`) идёт на каждый пуш, кроме коммитов только в `backlog/`; ~17–25 мин. Задания: ядро
-  (`fmt:check verify`), веб и e2e с контрактами на Windows, конфигурация и образы.
+- CI ядра (`verify.yml`) идёт на каждый пуш, кроме коммитов только в `backlog/`; ~20 мин. Задания: ядро
+  (`fmt:check verify`), веб на Windows (`web`: переводы, формат, модульные тесты), сценарии в браузере с контрактами на
+  Windows двумя долями (`browser (1)`, `browser (2)`), конфигурация и образы.
 - `desktop.yml` (репа Windows) и `android.yml` идут, только если тронуты `desktop/**` или `mobile/**`.
 - Следить: `gh run list -R MikkiMays/ModernStreamingSystem --branch <ветка> --limit 5`, затем
   `gh run watch <id> -R MikkiMays/ModernStreamingSystem`. Красный — чинить, а не сливать.
