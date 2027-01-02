@@ -114,8 +114,11 @@ describe('место плиты решено до первого кадра', ()
     expect(open().sealed()).toBeEnabled();
   });
 
-  it('странице такие встречи заведомо не по силам — ни плиты, ни места', async () => {
-    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(SAFARI);
+  it.each([
+    ['Safari', SAFARI],
+    ['старый Chrome (Р-211)', CHROME.replace('143', '109')],
+  ])('%s: странице такие встречи заведомо не по силам — ни плиты, ни места', async (_, userAgent) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
     const home = open('optin');
     expect(home.room()).toBeNull();
     await answer({ e2ee: 'default' });

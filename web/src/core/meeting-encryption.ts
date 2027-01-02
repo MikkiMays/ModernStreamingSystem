@@ -175,20 +175,36 @@ function rememberOffer(offer: Offer): void {
 }
 
 /**
- * Где шифрованные встречи проверены вживую (Р-197). Класс не судит, умеет ли браузер, — это решает запуск; он говорит, где
- * уже смотрели. Новый — после живой проверки: строка здесь и строка в решениях.
+ * Где шифрованные встречи проверены вживую (Р-197) и с какой версии (Р-211). Класс не судит, умеет ли браузер, — это решает
+ * запуск; он говорит, где уже смотрели. Новый — после живой проверки: строка здесь и строка в решениях.
+ *
+ * Ниже этих версий кадр не называет свой кодек, и слой медиа его не берёт: картинки нет ни в одну сторону, а запуск этого
+ * не видит. Видели: Chromium 125 называет, 120, 116 и 109 — нет, между 120 и 125 не смотрели; Firefox 155 называет, 142 —
+ * нет. Прочитано: Firefox называет со 151 — по описанию выпусков.
  */
-const CHECKED: readonly LayerClass[] = ['chromium', 'firefox'];
+export const CHECKED: Partial<Record<LayerClass, number>> = { chromium: 125, firefox: 151 };
 /**
- * Класс — из классификатора слоёв камеры, а тому хватает и догадки: незнакомое на компьютере он зовёт Chromium, а
- * телефон, попросивший «версию для ПК», — компьютером. Здесь этого мало. Телефон выдаёт сенсорный экран: Android в этом
- * режиме называет себя Linux. Заодно не пройдёт и ноутбук с Linux и таким экраном — цена первой версии.
+ * Чем класс называет свою версию. У Edge, Opera и Яндекс Браузера это версия Chromium под ними: она и решает, а свой счёт у
+ * них другой.
  */
-export function classChecked(name: LayerClass): boolean {
+const VERSION: Partial<Record<LayerClass, RegExp>> = { chromium: /Chrome\/(\d+)/, firefox: /Firefox\/(\d+)/ };
+/**
+ * Что о браузере известно: проверен, проверен, но не такой старый (`old` — поможет обновление), или ещё нет.
+ *
+ * Класс — из классификатора слоёв камеры, а тому хватает и догадки: незнакомое на компьютере он зовёт Chromium, а
+ * телефон, попросивший «версию для ПК», — компьютером. Здесь этого мало: не назвал версию — не проверен. Телефон выдаёт
+ * сенсорный экран: Android в этом режиме называет себя Linux. Заодно не пройдёт и ноутбук с Linux и таким экраном — цена
+ * первой версии.
+ */
+export function classStanding(name: LayerClass): 'checked' | 'old' | 'unchecked' {
   const { userAgent, maxTouchPoints } = navigator;
-  if (!CHECKED.includes(name) || (/\bLinux\b/.test(userAgent) && maxTouchPoints > 1)) return false;
-  return name !== 'chromium' || userAgent.includes('Chrome/');
+  const from = CHECKED[name];
+  const version = VERSION[name]?.exec(userAgent)?.[1];
+  if (!from || !version || (/\bLinux\b/.test(userAgent) && maxTouchPoints > 1)) return 'unchecked';
+  return Number(version) < from ? 'old' : 'checked';
 }
+/** Пускать ли сюда шифрованные встречи. */
+export const classChecked = (name: LayerClass): boolean => classStanding(name) === 'checked';
 
 /**
  * Чего странице не хватает наверняка — видно сразу, без запроса и без запуска: вид клиента и класс браузера. `null` —

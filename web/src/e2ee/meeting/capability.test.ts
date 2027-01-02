@@ -85,6 +85,15 @@ function watchedCrypto(broken?: (operation: string) => boolean): Crypto {
 class Side {
   transform = null;
 }
+const AGENTS = {
+  chromium: (version: number) => `Mozilla/5.0 (Windows NT 10.0) Chrome/${version}.0.0.0`,
+  firefox: (version: number) => `Mozilla/5.0 (Windows NT 10.0; rv:${version}.0) Firefox/${version}.0`,
+};
+/** Классификатор здесь подставной, а имя браузера и версию сверяют с ним самим: `core/class-checked.test.ts`. */
+const browser = (layer: keyof typeof AGENTS, version: number) => {
+  client.layer = layer;
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(AGENTS[layer](version));
+};
 /** Новая загрузка страницы. */
 async function page() {
   vi.resetModules();
@@ -97,15 +106,14 @@ const why = async () => {
 
 beforeEach(() => {
   localStorage.clear();
-  [client.kind, client.layer] = ['web', 'chromium'];
+  client.kind = 'web';
   operations = new Set();
   FakeWorker.behaviour = 'ready';
   FakeWorker.made = [];
   FakeWorker.delay = 0;
   locks.held.clear();
   locks.asked = [];
-  // Классификатор здесь подставной, а имя браузера сверяют и с ним самим: `core/class-checked.test.ts`.
-  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0) Chrome/143.0.0.0');
+  browser('chromium', 143);
   vi.stubGlobal('isSecureContext', true);
   vi.stubGlobal('crypto', watchedCrypto());
   vi.stubGlobal(
@@ -158,8 +166,11 @@ describe('может ли страница вести шифрованную в�
       vi.stubGlobal('fetch', fetched);
     });
 
-    it.each(['chromium', 'firefox'])('%s — проверен: дальше судит запуск', async (layer) => {
-      client.layer = layer;
+    it.each([
+      ['chromium', 125],
+      ['firefox', 151],
+    ] as const)('%s %i — проверен: дальше судит запуск', async (layer, version) => {
+      browser(layer, version);
       expect(await why()).toBe('ok');
       Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
       expect(await why()).toBe('locks');
@@ -175,6 +186,47 @@ describe('может ли страница вести шифрованную в�
         client.layer = 'chromium';
         expect(await probe()).toEqual({ ok: false, why: 'class' });
         expect(begun()).toBe(0);
+      },
+    );
+
+    it.each([
+      ['chromium', 124],
+      ['firefox', 150],
+    ] as const)(
+      '%s %i — стар (Р-211): ничего не запускается; с флагом разработчика дальше судит запуск',
+      async (layer, version) => {
+        browser(layer, version);
+        expect(await why()).toBe('class');
+        expect([begun(), fetched.mock.calls.length]).toEqual([0, 0]);
+        localStorage.setItem('cord:dev:e2ee', '1');
+        expect(await why()).toBe('ok');
+        vi.stubGlobal('RTCRtpScriptTransform', undefined);
+        expect(await why()).toBe('frames');
+      },
+    );
+
+    it.each([
+      ['chromium', 124, 'cannot', undefined],
+      ['chromium', 125, 'ok', 'e2ee1 e2ee2'],
+      ['firefox', 150, 'cannot', undefined],
+      ['firefox', 151, 'ok', 'e2ee1 e2ee2'],
+    ] as const)(
+      '%s %i: серверу об умении — %s, %s; ошибкой это не считается',
+      async (layer, version, able, said) => {
+        browser(layer, version);
+        vi.resetModules();
+        // Заново у каждой строки: объявленное живёт, пока жива страница, а подставной модуль сброс переживает.
+        vi.doMock('../../core/client-kind', async (original) => ({
+          ...(await original<typeof import('../../core/client-kind')>()),
+          clientKind: () => client.kind,
+        }));
+        const door = await import('../../core/meeting-encryption');
+        const { capsSettling, clientHeaders, CAPS_HEADER } = await import('../../core/client-kind');
+        const { recentErrors } = await import('../../core/support');
+        door.allowEncryption();
+        door.serverEncryption('optin');
+        await capsSettling();
+        expect([door.capability(), clientHeaders()[CAPS_HEADER], recentErrors()]).toEqual([able, said, []]);
       },
     );
 

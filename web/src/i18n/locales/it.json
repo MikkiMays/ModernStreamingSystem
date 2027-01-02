@@ -4530,6 +4530,7 @@
     "entry": {
       "checked": "Classe di questo browser: {{name}}. Le riunioni crittografate sono state provate dal vivo.",
       "unchecked": "Classe di questo browser: {{name}}. Le riunioni crittografate non sono ancora state provate dal vivo e per ora non può parteciparvi.",
+      "old": "Classe di questo browser: {{name}}. La sua versione è troppo vecchia per le riunioni crittografate. Usa Chrome o Edge dalla versione {{chromium}}, Firefox dalla versione {{firefox}} o una versione recente di Yandex Browser.",
       "dev": "Partecipa anche senza prova dal vivo",
       "devHint": "Per chi prova Cord su questo dispositivo. Vale per le pagine aperte in seguito."
     }

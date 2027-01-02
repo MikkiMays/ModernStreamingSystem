@@ -16,6 +16,11 @@ vi.mock('../../e2ee/check/run', () => ({
 }));
 const client = vi.hoisted(() => ({ layer: 'chromium' }));
 vi.mock('../../media/layer-class', () => ({ layerClassOf: () => client.layer }));
+/** Класс подставной, а имя и версию браузера проверка читает и сама (`core/class-checked.test.ts`). */
+const browser = (layer: string, name: string) => {
+  client.layer = layer;
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(`Mozilla/5.0 (Windows NT 10.0) ${name}`);
+};
 const last = () => {
   const { options, end } = run.calls.at(-1)!;
   return { options: options as RunOptions, end };
@@ -40,9 +45,7 @@ const report = (ok: boolean, loops = { ran: 6, named: 6 }, whole = true): Report
 const written = vi.fn(async (_: string) => {});
 beforeEach(() => {
   localStorage.clear();
-  client.layer = 'chromium';
-  // Класс подставной, а имя браузера проверка читает и сама (`core/class-checked.test.ts`).
-  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0) Chrome/143.0.0.0');
+  browser('chromium', 'Chrome/143.0.0.0');
   run.calls.length = 0;
   written.mockReset();
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: written } });
@@ -165,14 +168,28 @@ it('короткий прогон — по адресу; уход со стра�
 });
 
 it.each([
-  ['chromium', /chromium.*проверены/],
-  ['firefox', /firefox.*проверены/],
-  ['mobile', /mobile.*ещё не проверяли/],
-  ['safari', /safari.*ещё не проверяли/],
-])('класс браузера %s назван, и сказано, проверяли ли в нём встречи', (layer, words) => {
-  client.layer = layer;
+  ['chromium', 'Chrome/125.0.0.0', /chromium.*проверены/],
+  ['firefox', 'Firefox/151.0', /firefox.*проверены/],
+  ['mobile', 'Chrome/143.0.0.0 Mobile', /mobile.*ещё не проверяли/],
+  ['safari', 'Version/18.5 Safari/605.1.15', /safari.*ещё не проверяли/],
+])('класс браузера %s (%s) назван, и сказано, проверяли ли в нём встречи', (layer, name, words) => {
+  browser(layer, name);
   render(<E2eeCheck />);
   expect(screen.getByText(/^Класс этого браузера/)).toHaveTextContent(words);
+});
+
+it.each([
+  ['chromium', 'Chrome/109.0.0.0'],
+  ['firefox', 'Firefox/142.0'],
+])('старый %s (%s): сказано, что мешает версия и какие годятся', (layer, name) => {
+  browser(layer, name);
+  render(<E2eeCheck />);
+  const line = screen.getByText(/^Класс этого браузера/);
+  expect(line).toHaveTextContent(
+    `Класс этого браузера — ${layer}: его версия слишком старая для шифрованных встреч. Подойдут Chrome и Edge 125 и новее, Firefox 151 и новее или свежий Яндекс Браузер.`,
+  );
+  // «Ещё не проверяли» о нём неправда: проверяли, и картинки там нет.
+  expect(line).not.toHaveTextContent('не проверяли');
 });
 
 it('флаг разработчика ставится и снимается здесь же: у телефона консоли нет', () => {

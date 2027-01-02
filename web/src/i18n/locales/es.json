@@ -4530,6 +4530,7 @@
     "entry": {
       "checked": "Clase de este navegador: {{name}}. Las reuniones cifradas ya se han probado en vivo en él.",
       "unchecked": "Clase de este navegador: {{name}}. Las reuniones cifradas aún no se han probado en vivo en él y, por ahora, no puede unirse a ellas.",
+      "old": "Clase de este navegador: {{name}}. Su versión es demasiado antigua para las reuniones cifradas. Usa Chrome o Edge a partir de la versión {{chromium}}, Firefox a partir de la versión {{firefox}} o una versión reciente de Yandex Browser.",
       "dev": "Unirse sin la prueba en vivo",
       "devHint": "Para quienes prueban Cord en este dispositivo. Se aplica a las páginas que se abran después."
     }

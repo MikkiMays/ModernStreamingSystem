@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Minus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { classChecked, devEncryption, setDevEncryption } from '../../core/meeting-encryption';
+import { CHECKED, classStanding, devEncryption, setDevEncryption } from '../../core/meeting-encryption';
 import type { Item, ItemName, Outcome, Report } from '../../e2ee/check/judge';
 import { runCheck } from '../../e2ee/check/run';
 import { layerClassOf } from '../../media/layer-class';
@@ -187,11 +187,7 @@ export function E2eeCheck() {
         </ul>
 
         <section className="e2ee-check__entry">
-          <p>
-            {classChecked(name)
-              ? t(($) => $.e2eeCheck.entry.checked, { name })
-              : t(($) => $.e2eeCheck.entry.unchecked, { name })}
-          </p>
+          <p>{t(($) => $.e2eeCheck.entry[classStanding(name)], { name, ...CHECKED })}</p>
           <Switch
             checked={dev}
             onCheckedChange={(on) => {

@@ -4530,6 +4530,7 @@
     "entry": {
       "checked": "Classe deste navegador: {{name}}. As reuniões criptografadas já foram testadas ao vivo nele.",
       "unchecked": "Classe deste navegador: {{name}}. As reuniões criptografadas ainda não foram testadas ao vivo nele e, por enquanto, ele não pode entrar nelas.",
+      "old": "Classe deste navegador: {{name}}. A versão dele é antiga demais para reuniões criptografadas. Use o Chrome ou o Edge a partir da versão {{chromium}}, o Firefox a partir da versão {{firefox}} ou uma versão recente do Yandex Browser.",
       "dev": "Entrar mesmo sem o teste ao vivo",
       "devHint": "Para quem testa o Cord neste dispositivo. Vale para as páginas abertas depois disso."
     }

@@ -4530,6 +4530,7 @@
     "entry": {
       "checked": "Classe de ce navigateur : {{name}}. Les réunions chiffrées y ont été testées en conditions réelles.",
       "unchecked": "Classe de ce navigateur : {{name}}. Les réunions chiffrées n’y ont pas encore été testées en conditions réelles : pour l’instant, il ne peut pas les rejoindre.",
+      "old": "Classe de ce navigateur : {{name}}. Sa version est trop ancienne pour les réunions chiffrées. Utilisez Chrome ou Edge à partir de la version {{chromium}}, Firefox à partir de la version {{firefox}} ou une version récente de Yandex Browser.",
       "dev": "Rejoindre même sans test réel",
       "devHint": "Pour les personnes qui testent Cord sur cet appareil. S’applique aux pages ouvertes ensuite."
     }

@@ -4486,6 +4486,7 @@
     "entry": {
       "checked": "Klasse dieses Browsers: {{name}}. Verschlüsselte Meetings wurden darin live geprüft.",
       "unchecked": "Klasse dieses Browsers: {{name}}. Verschlüsselte Meetings wurden darin noch nicht live geprüft, daher kann er vorerst nicht beitreten.",
+      "old": "Klasse dieses Browsers: {{name}}. Seine Version ist zu alt für verschlüsselte Meetings. Nutze Chrome oder Edge ab Version {{chromium}}, Firefox ab Version {{firefox}} oder eine aktuelle Version von Yandex Browser.",
       "dev": "Auch ohne Live-Prüfung beitreten",
       "devHint": "Für alle, die Cord auf diesem Gerät testen. Gilt für Seiten, die danach geöffnet werden."
     }

@@ -4442,6 +4442,7 @@
     "entry": {
       "checked": "此浏览器的类别：{{name}}。加密会议已在其中实际验证。",
       "unchecked": "此浏览器的类别：{{name}}。加密会议尚未在其中实际验证，暂时无法加入。",
+      "old": "此浏览器的类别：{{name}}。其版本过旧，无法用于加密会议。请使用 Chrome 或 Edge {{chromium}} 及以上版本、Firefox {{firefox}} 及以上版本，或最新版 Yandex Browser。",
       "dev": "未经实际验证也允许加入",
       "devHint": "供在此设备上测试 Cord 的人使用。对之后打开的页面生效。"
     }

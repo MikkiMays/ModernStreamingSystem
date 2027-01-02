@@ -4486,6 +4486,7 @@
     "entry": {
       "checked": "This browser's class is {{name}}: encrypted meetings have been checked live in it.",
       "unchecked": "This browser's class is {{name}}: encrypted meetings haven't been checked live in it yet, so it can't join them for now.",
+      "old": "This browser's class is {{name}}, but its version is too old for encrypted meetings. Use Chrome or Edge {{chromium}} or later, Firefox {{firefox}} or later, or an up-to-date Yandex Browser.",
       "dev": "Join without the live check",
       "devHint": "For people testing Cord on this device. Applies to pages opened after this."
     }

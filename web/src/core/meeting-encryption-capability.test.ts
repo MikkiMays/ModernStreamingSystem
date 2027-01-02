@@ -322,7 +322,7 @@ describe('последний ответ сервера — на устройст
 describe('чего странице не хватает наверняка — видно сразу, без запроса и запуска', () => {
   const CHROME =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36';
-  const FIREFOX = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
+  const FIREFOX = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:155.0) Gecko/20100101 Firefox/155.0';
   const SAFARI =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15';
   const ANDROID =
@@ -337,6 +337,8 @@ describe('чего странице не хватает наверняка — �
   it.each([
     ['Chrome на компьютере', CHROME, null],
     ['Firefox на компьютере', FIREFOX, null],
+    ['старый Chrome (Р-211)', CHROME.replace('143', '109'), 'class'],
+    ['старый Firefox', FIREFOX.replaceAll('155', '142'), 'class'],
     ['Safari', SAFARI, 'class'],
     ['телефон', ANDROID, 'class'],
     ['приложение на телефоне', `${ANDROID} CordApp/1`, 'kind'],
