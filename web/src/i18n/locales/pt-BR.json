@@ -2642,6 +2642,11 @@
     "closeNotice": "Fechar notificação",
     "downloadTitle": "Cord para Windows",
     "downloadLabel": "Baixar o Cord",
+    "broken": {
+      "title": "A página travou",
+      "text": "É um erro do Cord, não do seu dispositivo nem da sua conexão. Recarregue a página e você voltará para onde estava.",
+      "reload": "Recarregar"
+    },
     "stale": {
       "text": "O Cord foi atualizado no servidor. Esta parte abre depois que você atualizar a página.",
       "reload": "Atualizar página"

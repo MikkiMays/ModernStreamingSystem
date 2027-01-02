@@ -2612,6 +2612,11 @@
     "closeNotice": "Close notification",
     "downloadTitle": "Cord for Windows",
     "downloadLabel": "Download Cord",
+    "broken": {
+      "title": "The page crashed",
+      "text": "This is a Cord error, not a problem with your device or connection. Reload the page and you'll be back where you were.",
+      "reload": "Reload"
+    },
     "stale": {
       "text": "Cord has been updated on the server. This part opens after you refresh the page.",
       "reload": "Refresh page"

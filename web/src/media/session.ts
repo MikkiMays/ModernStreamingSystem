@@ -96,6 +96,7 @@ import {
   needsAudioProcessor,
   warmAudioProcessor,
 } from './audio';
+import { createAudioContext } from './audio-context';
 import { VoiceLevels } from './levels';
 import {
   browserCapture,
@@ -332,15 +333,6 @@ function connection(): (EventTarget & { type?: string }) | undefined {
   return (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
 }
 /**
- * Свой `AudioContext` для звука собеседников, а не созданный SDK.
- *
- * ЗАЧЕМ (E12). SDK создаёт контекст сам при каждом подключении и закрывает его при обрыве: после
- * полного переподключения — а на телефоне оно случается после фона — новый контекст рождается без
- * жеста человека и на iOS молчит до первого касания. Свой контекст живёт всю встречу, переживает
- * переподключения, и разбудить его после фона или обычного звонка можем мы сами (`AudioWaker`).
- * `latencyHint` — как у SDK.
- */
-/**
  * Не дать LiveKit снять камеру с отправителя из-за заминки захвата (R189, И1).
  *
  * `LocalTrack` слушает `mute` у захвата и через 5 с зовёт `pauseUpstream` (`LocalTrack.ts:448-455`):
@@ -403,25 +395,6 @@ function liveCapture(track: LocalTrack) {
         ? captureVideoTrack(track)
         : track.mediaStreamTrack;
   return raw.readyState === 'live';
-}
-function createAudioContext(): AudioContext | null {
-  const Context =
-    typeof window !== 'undefined'
-      ? (window.AudioContext ?? (window as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
-      : undefined;
-  if (!Context) return null;
-  // 48 кГц (R147): обработчик шумодава (`CordAudioProcessor`) работает на этом же контексте, а при
-  // другой частоте (Android — 44,1, гарнитура Bluetooth — 16) заводил свой, второй, — и его в фоне не
-  // будил никто: отправитель слал тишину при «живом» микрофоне. Один контекст — один будильник.
-  try {
-    return new Context({ latencyHint: 'interactive', sampleRate: 48000 });
-  } catch {
-    try {
-      return new Context({ latencyHint: 'interactive' });
-    } catch {
-      return null;
-    }
-  }
 }
 
 /** Звук показа от оболочки (E01-B3) на время одного показа. */

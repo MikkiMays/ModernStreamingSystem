@@ -65,6 +65,7 @@ import { watchTitlebar } from './core/titlebar';
 import { MaintenancePage, useMaintenance } from './ui/MaintenancePage';
 import { EntryRefusal } from './ui/encryption/EntryRefusal';
 import { applyTheme, isBase, readTheme, saveTheme, themeBase, withBase } from './core/theme';
+import { AppBoundary } from './ui/AppBoundary';
 import { lazyPart } from './ui/lazy-part';
 
 const queryClient = new QueryClient({
@@ -716,7 +717,15 @@ function EncryptionCheck() {
   return <E2eeCheck />;
 }
 
+/** Граница — вокруг всего, и вокруг страниц со своей дверью: упавшая страница не остаётся пустой (Р-213). */
 export default function App() {
+  return (
+    <AppBoundary>
+      <Pages />
+    </AppBoundary>
+  );
+}
+function Pages() {
   // `BootGate` стоит рядом с экраном, а не над ним: статичная загрузка гаснет после кадра
   // самого экрана, а не после кадра пустой обёртки, пока ленивый чанк ещё едет.
   if (location.pathname === '/download')

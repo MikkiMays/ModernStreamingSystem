@@ -54,6 +54,13 @@ export const APP_USER_AGENT = /\bCordApp\/\d/;
 /** Метки браузеров на чужом движке, которые тоже пишут в User-Agent `Safari/`. */
 const NOT_SAFARI = /\b(Chrome|Chromium|CriOS|Edg|EdgA|EdgiOS|OPR|Firefox|FxiOS|Electron)\//;
 
+/** Движок Firefox — на ПК и на Android. Firefox на iPhone (`FxiOS/`) — это WebKit, как все браузеры там. */
+export function isFirefox(
+  userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+): boolean {
+  return /\bFirefox\//.test(userAgent);
+}
+
 export function detectPlatform(signals: PlatformSignals): Platform {
   const ua = signals.userAgent;
   const ios = /\b(iPhone|iPad|iPod)\b/.test(ua) || (/\bMacintosh\b/.test(ua) && signals.maxTouchPoints > 1);

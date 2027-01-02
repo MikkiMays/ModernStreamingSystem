@@ -33,6 +33,7 @@ import { fakeCameraTrack } from './fake-track';
 import { STALL_MS } from './camera-guard';
 import { unknownLink, type LinkState } from './link-quality';
 import { CordAudioProcessor } from './audio';
+import { forgetRatesForTests } from './audio-context';
 import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
 import type { MusicState } from '../core/services';
@@ -643,6 +644,54 @@ describe('микрофон: один захват на встречу (R160)', (
         media.dispose();
         localStorage.clear();
       }
+    }
+  });
+
+  /*
+    Firefox до 148 с картой на 44,1 (Р-213): контекст встречи — на частоте карты, шумодаву на 48 кГц микрофона не дадут.
+    Раньше обработчик собирали и там: он падал, человеку говорили «браузер не умеет работать с микрофоном», а второе
+    включение спотыкалось снова. Теперь микрофон идёт с обработкой самого браузера.
+  */
+  it('движок частоты не сводит — встреча на частоте карты, микрофон без нашего шумодава и без ошибки', async () => {
+    const contexts: { close: ReturnType<typeof vi.fn> }[] = [];
+    const Context = fakeAudioContext(contexts);
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:142.0) Gecko/20100101 Firefox/142.0',
+    });
+    vi.stubGlobal(
+      'AudioContext',
+      class extends Context {
+        sampleRate: number;
+        constructor(options?: AudioContextOptions) {
+          super();
+          this.sampleRate = options?.sampleRate ?? 44100;
+        }
+        createMediaStreamDestination = () => ({ stream: { rate: this.sampleRate } });
+        createMediaStreamSource = (stream: { rate: number }) => {
+          if (stream.rate !== this.sampleRate) throw new DOMException('частоты', 'NotSupportedError');
+          return {};
+        };
+      },
+    );
+    const { media, room, local, setProcessor } = micSession();
+    try {
+      const mix = room.options.webAudioMix as { audioContext: AudioContext };
+      expect(mix.audioContext.sampleRate).toBe(44100);
+      // Живым остался один: пробные закрыты.
+      expect(contexts.filter((context) => !context.close.mock.calls.length)).toEqual([mix.audioContext]);
+      expect(room.options.audioCaptureDefaults).toMatchObject({ noiseSuppression: true });
+      for (const on of [true, false, true]) {
+        await media.toggle('microphone');
+        expect(media.state.get()).toMatchObject({ microphone: on, error: null });
+      }
+      expect(vi.mocked(createLocalAudioTrack).mock.calls[0]![0]).toMatchObject({ noiseSuppression: true });
+      expect(local.publishTrack).toHaveBeenCalledOnce();
+      expect(setProcessor).not.toHaveBeenCalled();
+      // Выбор человека цел: вернётся карта на 48 кГц — вернётся и «Усиленное».
+      expect(media.preferences.get().audio.suppression).toBe('rnnoise');
+    } finally {
+      media.dispose();
+      forgetRatesForTests();
     }
   });
 

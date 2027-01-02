@@ -30,6 +30,7 @@ import { videoPool } from '../media/video-pool';
 import { askWith, tileDensity, tileSize, type TileSize } from '../media/tile-density';
 import type { Meeting } from '../core/meeting';
 import { encrypted } from '../core/meeting-encryption';
+import { classify, noteFailure } from '../core/failure';
 import { PROVIDERS } from '../core/cinema';
 import { knownProvider } from '../core/cinema/link';
 import { stageOccupant, stageView } from '../core/stage-view';
@@ -47,7 +48,7 @@ import { OwnCameraChip } from './OwnCameraChip';
 import { useVoiceTier } from './useVoice';
 import { focusedParticipant } from './focus';
 import { gridPlan } from './grid';
-import { applyVolumeNow } from '../media/volume';
+import { applyVolumeNow, playOnElement, setTrackVolume } from '../media/volume';
 import { SCENES } from './cinema/scenes';
 import { integrationName } from './notch-state';
 import { leaveToPeople, StageExitContext } from './stage-context';
@@ -219,6 +220,20 @@ function VideoPausedNote({ cause, announce = false }: { cause: StillCause; annou
     </span>
   );
 }
+/**
+ * Подключить чужой звук. WebAudio дорожку не взял — это не конец встречи (Р-213): исключение в эффекте снимало весь
+ * экран, а слышно человека и без WebAudio. Сбой — в журнал и счётчик, один раз на дорожку.
+ */
+function attachSound(track: MediaTile['track'], audio: HTMLAudioElement, volume: number) {
+  try {
+    track.attach(audio);
+  } catch (error) {
+    if (!(track instanceof RemoteAudioTrack)) throw error;
+    playOnElement(track, volume);
+    noteFailure('speaker', classify(error, 'speaker').code, error);
+  }
+}
+
 function AudioTrack({ tile, onBlocked, volume }: { tile: MediaTile; onBlocked: () => void; volume: number }) {
   const ref = useRef<HTMLAudioElement>(null);
   // Громкость на момент подключения читается из ref, а не из зависимостей: менять её не значит
@@ -228,7 +243,7 @@ function AudioTrack({ tile, onBlocked, volume }: { tile: MediaTile; onBlocked: (
   useEffect(() => {
     const audio = ref.current;
     if (!audio) return;
-    tile.track.attach(audio);
+    attachSound(tile.track, audio, level.current);
     // Узел усиления только что родился на 1: убавленная до нуля музыка не должна прозвучать ни
     // одного отсчёта, пока LiveKit плавно ведёт громкость к выбранной (T49, `media/volume.ts`).
     if (tile.track instanceof RemoteAudioTrack)
@@ -239,7 +254,7 @@ function AudioTrack({ tile, onBlocked, volume }: { tile: MediaTile; onBlocked: (
     };
   }, [tile.track, onBlocked]);
   useEffect(() => {
-    if (tile.track instanceof RemoteAudioTrack) tile.track.setVolume(volume);
+    if (tile.track instanceof RemoteAudioTrack) setTrackVolume(tile.track, volume);
   }, [tile.track, volume]);
   return <audio ref={ref} autoPlay />;
 }

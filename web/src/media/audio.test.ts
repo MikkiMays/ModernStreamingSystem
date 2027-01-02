@@ -1,5 +1,13 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { audioCapture, CordAudioProcessor, microphoneOptions } from './audio';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  audioCapture,
+  audioProcessing,
+  CordAudioProcessor,
+  microphoneOptions,
+  needsAudioProcessor,
+  suppressionHere,
+} from './audio';
+import { forgetRatesForTests } from './audio-context';
 import type { AudioProcessorOptions } from 'livekit-client';
 
 /** Достаточно того, что читает обработчик: узлы ему нужны только чтобы их соединить. */
@@ -177,4 +185,89 @@ it('тот же шумодав подходит и после перезапус
   expect(context.createMediaStreamSource).toHaveBeenCalledTimes(2);
   await processor.destroy();
   expect(processor.input).toBeUndefined();
+});
+
+/*
+  Firefox до 148 с картой не на 48 кГц (Р-213): микрофон в контекст на 48 кГц не подать, а RNNoise нужны 48. Шумодав там
+  не работает — значит, подавляет сам браузер, и настройки говорят то же.
+*/
+describe('движок, который не сводит частоты', () => {
+  const enhanced = {
+    suppression: 'rnnoise',
+    echoCancellation: true,
+    autoGainControl: true,
+    gain: 1,
+  } as const;
+  /** `bridges` — сводит ли движок частоты; карта на 44,1. */
+  function firefox(bridges: boolean) {
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:142.0) Gecko/20100101 Firefox/142.0',
+    });
+    const { created, Fake } = stubAudio();
+    class Engine extends Fake {
+      asked: AudioContextOptions | undefined;
+      constructor(options?: AudioContextOptions) {
+        super({ sampleRate: options?.sampleRate ?? 44100 });
+        this.asked = options;
+        const source = this.createMediaStreamSource;
+        this.createMediaStreamSource = vi.fn((...args: unknown[]) => {
+          if (!bridges && this.sampleRate !== 44100) throw new DOMException('частоты', 'NotSupportedError');
+          return source(...(args as []));
+        });
+      }
+    }
+    vi.stubGlobal('AudioContext', Engine);
+    return { created: created as unknown as Engine[], Engine };
+  }
+  afterEach(() => forgetRatesForTests());
+
+  it('«Усиленное» — подавление самого браузера, а не ничего', () => {
+    firefox(false);
+    expect(suppressionHere(enhanced)).toBe('browser');
+    expect(audioCapture(enhanced)).toMatchObject({ noiseSuppression: true, voiceIsolation: false });
+    expect(audioProcessing(enhanced)).toMatchObject({ noiseSuppression: true });
+    expect(needsAudioProcessor(enhanced)).toBe(false);
+  });
+
+  it('выбранное остальное — как выбрано', () => {
+    firefox(false);
+    expect(audioCapture({ ...enhanced, suppression: 'off' })).toMatchObject({ noiseSuppression: false });
+    expect(needsAudioProcessor({ ...enhanced, suppression: 'off' })).toBe(false);
+    for (const suppression of ['off', 'browser', 'voice'] as const)
+      expect(suppressionHere({ ...enhanced, suppression })).toBe(suppression);
+  });
+
+  it('громкость микрофона работает: граф — в контексте встречи, какой он есть, и без шумодава', async () => {
+    const { created, Engine } = firefox(false);
+    const loud = { ...enhanced, gain: 1.4 };
+    expect(needsAudioProcessor(loud)).toBe(true);
+    const room = new Engine({ latencyHint: 'interactive' });
+    const before = created.length;
+    const processor = new CordAudioProcessor(loud);
+    await processor.init(options(room));
+    expect(created).toHaveLength(before);
+    // Сведение в моно и громкость; между ними шумодава нет.
+    expect(room.gains).toHaveLength(2);
+    expect(room.gains[1]).toMatchObject({ gain: { value: 1.4 } });
+    expect(processor.processedTrack).toBeDefined();
+    await processor.destroy();
+    // Контекст встречи — не его: закрывать нельзя.
+    expect(room.state).toBe('running');
+  });
+
+  it('без контекста встречи заводит свой — на частоте карты', async () => {
+    const { created } = firefox(false);
+    const processor = new CordAudioProcessor({ ...enhanced, gain: 0.8 });
+    await processor.init(options(undefined));
+    expect(created.at(-1)!.asked).toEqual({ latencyHint: 'interactive' });
+    await processor.destroy();
+    expect(created.every((context) => context.state === 'closed')).toBe(true);
+  });
+
+  it('Firefox, который сводит, — всё по-прежнему: шумодав наш, подавление браузера выключено', () => {
+    firefox(true);
+    expect(suppressionHere(enhanced)).toBe('rnnoise');
+    expect(audioCapture(enhanced)).toMatchObject({ noiseSuppression: false });
+    expect(needsAudioProcessor(enhanced)).toBe(true);
+  });
 });

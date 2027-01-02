@@ -1,6 +1,6 @@
 import { desktopShell } from '../core/desktop';
 import type { LayerClass } from './capabilities';
-import { currentPlatform, type Platform } from './platform';
+import { currentPlatform, isFirefox, type Platform } from './platform';
 
 /**
  * Класс клиента для флага слоёв камеры (`capabilities.quality.cameraLayers`, медиа-волна 2): Mini App, телефон
@@ -19,5 +19,5 @@ export function layerClassOf(
   if (platform.mobile || platform.app) return 'mobile';
   if (shell === 'electron') return 'windows';
   if (platform.desktopSafari) return 'safari';
-  return /\bFirefox\//.test(userAgent) ? 'firefox' : 'chromium';
+  return isFirefox(userAgent) ? 'firefox' : 'chromium';
 }

@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { isDesktop } from '../../core/desktop';
 import type { AudioPreferences } from '../../core/preferences';
+import { suppressionHere } from '../../media/audio';
+import { bridgesRates } from '../../media/audio-context';
 import {
   CAMERA_FRAME_RATES,
   CAMERA_MAX,
@@ -189,13 +191,15 @@ export function NoiseRow({
   const { t } = useTranslation();
   const constraints = navigator.mediaDevices?.getSupportedConstraints?.() as Constraints | undefined;
   const isolation = (isDesktop() && !!constraints?.voiceIsolation) || audio.suppression === 'voice';
+  // «Усиленное» там, где наш шумодав не работает (Р-213), показать выбранным нельзя: подавляет сам браузер.
+  const suppression = suppressionHere(audio);
   const options: SegmentedOption<AudioPreferences['suppression']>[] = [
     { value: 'off', label: t(($) => $.settings.media.noise.off) },
     { value: 'browser', label: t(($) => $.settings.media.noise.browser) },
     {
       value: 'rnnoise',
       label: t(($) => $.settings.media.noise.rnnoise),
-      disabled: !('AudioWorkletNode' in window),
+      disabled: !('AudioWorkletNode' in window) || !bridgesRates(),
     },
     ...(isolation ? [{ value: 'voice' as const, label: t(($) => $.settings.media.noise.voice) }] : []),
   ];
@@ -204,8 +208,8 @@ export function NoiseRow({
       <Segmented
         size="sm"
         aria-label={rowText(t, 'noise').label}
-        value={audio.suppression}
-        onValueChange={(suppression) => change({ ...audio, suppression, suppressionChosen: true })}
+        value={suppression}
+        onValueChange={(chosen) => change({ ...audio, suppression: chosen, suppressionChosen: true })}
         options={options}
       />
     </SettingRow>

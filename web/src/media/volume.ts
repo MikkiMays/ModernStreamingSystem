@@ -15,9 +15,41 @@ export function applyVolumeNow(
   track: { setVolume(volume: number): void; gainNode?: GainNode },
   volume: number,
 ) {
-  track.setVolume(volume);
+  setTrackVolume(track, volume);
   const gain = track.gainNode?.gain;
   if (!gain) return;
   gain.cancelScheduledValues(0);
   gain.value = volume;
+}
+
+/** Дорожки, которые WebAudio не взял: их играет сам элемент ({@link playOnElement}). */
+const onElement = new WeakSet<object>();
+
+/**
+ * Громкость дорожки — и той, что идёт через узел усиления, и той, что играет сам элемент. У элемента громче
+ * единицы не бывает: `volume = 1.7` — исключение, а не «погромче».
+ */
+export function setTrackVolume(track: { setVolume(volume: number): void }, volume: number) {
+  track.setVolume(onElement.has(track) ? Math.min(1, volume) : volume);
+}
+
+/**
+ * Звук, который WebAudio не взял, играет сам элемент (Р-213).
+ *
+ * `RemoteAudioTrack.attach` (livekit-client 2.26) отдаёт элементу поток, глушит его — играть будет WebAudio — и
+ * только потом зовёт `createMediaStreamSource`. Бросил он (Firefox до 148 и контекст на чужой частоте) — и элемент
+ * остаётся при потоке, но немым. `setAudioContext(undefined)` — обратный ход самого SDK: снимает граф, сколько его
+ * успело собраться, и возвращает элементу голос. Громкость он берёт последнюю названную, а та бывает и выше единицы,
+ * — поэтому сперва называем свою.
+ *
+ * Контекста у дорожки больше нет, и комната его не вернёт: его получают только новые. Поэтому второй раз та же дорожка не
+ * упадёт, и сосчитан сбой один раз.
+ */
+export function playOnElement(
+  track: { setVolume(volume: number): void; setAudioContext(context: undefined): void },
+  volume: number,
+) {
+  onElement.add(track);
+  setTrackVolume(track, volume);
+  track.setAudioContext(undefined);
 }

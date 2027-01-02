@@ -2582,6 +2582,11 @@
     "closeNotice": "关闭通知",
     "downloadTitle": "Windows 版 Cord",
     "downloadLabel": "下载 Cord",
+    "broken": {
+      "title": "页面出错了",
+      "text": "这是 Cord 的错误，与你的设备或网络连接无关。重新加载页面，即可回到刚才的位置。",
+      "reload": "重新加载"
+    },
     "stale": {
       "text": "Cord 已在服务器上更新。刷新页面后即可打开此部分。",
       "reload": "刷新页面"

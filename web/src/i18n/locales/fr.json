@@ -2642,6 +2642,11 @@
     "closeNotice": "Fermer la notification",
     "downloadTitle": "Cord pour Windows",
     "downloadLabel": "Télécharger Cord",
+    "broken": {
+      "title": "La page a planté",
+      "text": "C’est une erreur de Cord, pas de votre appareil ni de votre connexion. Rechargez la page et vous reviendrez là où vous étiez.",
+      "reload": "Recharger"
+    },
     "stale": {
       "text": "Cord a été mis à jour sur le serveur. Cette partie s’ouvrira après l’actualisation de la page.",
       "reload": "Actualiser la page"

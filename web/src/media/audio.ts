@@ -7,6 +7,7 @@ import type {
   TrackPublishOptions,
 } from 'livekit-client';
 import type { AudioPreferences } from '../core/preferences';
+import { bridgesRates } from './audio-context';
 
 /**
  * Как публиковать микрофон.
@@ -37,13 +38,22 @@ export function microphoneOptions(): TrackPublishOptions {
   return { audioPreset: { maxBitrate: 64000 }, red: true, dtx: true, forceStereo: false };
 }
 
+/**
+ * Какое шумоподавление работает на самом деле (Р-213). «Усиленное» — наш RNNoise, и ему нужен микрофон в
+ * контексте на 48 кГц. Firefox до 148 с картой на другой частоте его туда не подаст — там подавляет сам браузер,
+ * «Стандартное». Выбор человека не трогаем: с другой картой или после обновления он снова сработает.
+ */
+export function suppressionHere(audio: AudioPreferences): AudioPreferences['suppression'] {
+  return audio.suppression === 'rnnoise' && !bridgesRates() ? 'browser' : audio.suppression;
+}
 export function audioCapture(audio: AudioPreferences, deviceId?: string): AudioCaptureOptions {
+  const suppression = suppressionHere(audio);
   return {
     deviceId: deviceId || undefined,
     echoCancellation: audio.echoCancellation,
-    noiseSuppression: audio.suppression === 'browser',
+    noiseSuppression: suppression === 'browser',
     autoGainControl: audio.autoGainControl,
-    voiceIsolation: audio.suppression === 'voice',
+    voiceIsolation: suppression === 'voice',
     channelCount: 1,
   };
 }
@@ -58,7 +68,7 @@ export function audioProcessing(audio: AudioPreferences): Omit<AudioCaptureOptio
   return processing;
 }
 export function needsAudioProcessor(audio: AudioPreferences) {
-  return audio.suppression === 'rnnoise' || audio.gain !== 1;
+  return suppressionHere(audio) === 'rnnoise' || audio.gain !== 1;
 }
 
 /**
@@ -113,7 +123,7 @@ function addWorklet(context: BaseAudioContext, url: string): Promise<void> {
  * не ждёт ни импорта, ни WASM. Только сеть и разбор модуля; контекст звука здесь не трогается.
  */
 export function warmAudioProcessor(audio: AudioPreferences) {
-  if (audio.suppression === 'rnnoise') void rnnoiseAssets().catch(() => {});
+  if (suppressionHere(audio) === 'rnnoise') void rnnoiseAssets().catch(() => {});
 }
 /**
  * Сырая дорожка захвата под публикацией. С обработчиком `mediaStreamTrack` у LiveKit — уже
@@ -173,9 +183,12 @@ export class CordAudioProcessor implements TrackProcessor<Track.Kind.Audio, Audi
     // `audioContext` приходит пустым при перезапуске дорожки — см. `shared`.
     const given: AudioContext | undefined = audioContext ?? this.shared;
     this.shared = given && given.state !== 'closed' ? given : undefined;
-    this.ownsContext = !this.shared || this.shared.sampleRate !== 48000;
+    // Движку, который не сводит частоты (Р-213), 48 кГц не задать: годится контекст встречи, какой он есть, — шумодава
+    // там нет, а громкости частота всё равно.
+    const bridges = bridgesRates();
+    this.ownsContext = !this.shared || (bridges && this.shared.sampleRate !== 48000);
     const context = this.ownsContext
-      ? new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
+      ? new AudioContext({ ...(bridges && { sampleRate: 48000 }), latencyHint: 'interactive' })
       : this.shared!;
     this.context = context;
     try {
@@ -191,7 +204,7 @@ export class CordAudioProcessor implements TrackProcessor<Track.Kind.Audio, Audi
       this.mono = mono;
       source.connect(mono);
       let tail: AudioNode = mono;
-      if (this.settings.suppression === 'rnnoise') {
+      if (suppressionHere(this.settings) === 'rnnoise') {
         const { Node, worklet, binary } = await rnnoiseAssets();
         await addWorklet(context, worklet);
         if (revision !== this.revision) return;

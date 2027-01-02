@@ -2612,6 +2612,11 @@
     "closeNotice": "Benachrichtigung schließen",
     "downloadTitle": "Cord für Windows",
     "downloadLabel": "Cord herunterladen",
+    "broken": {
+      "title": "Die Seite ist abgestürzt",
+      "text": "Das ist ein Fehler von Cord, nicht von deinem Gerät oder deiner Verbindung. Lade die Seite neu, und du bist wieder da, wo du warst.",
+      "reload": "Neu laden"
+    },
     "stale": {
       "text": "Cord wurde auf dem Server aktualisiert. Dieser Teil öffnet sich, nachdem du die Seite neu lädst.",
       "reload": "Seite neu laden"
